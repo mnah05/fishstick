@@ -759,23 +759,33 @@ func (q *Queries) ListRunsPage(ctx context.Context, arg ListRunsPageParams) ([]J
 	return items, nil
 }
 
-const manualJobRun = `-- name: ManualJobRun :one
-INSERT INTO job_runs (
-    id, job_id, scheduled_for, trigger_source,
-    trigger_idempotency_key, trigger_request_hash,
-    event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
-    status, attempt_count, created_at
+const manualJobRunWithOutbox = `-- name: ManualJobRunWithOutbox :one
+WITH new_run AS (
+    INSERT INTO job_runs (
+        id, job_id, scheduled_for, trigger_source,
+        trigger_idempotency_key, trigger_request_hash,
+        event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
+        status, attempt_count, created_at
+    )
+    VALUES (
+        $1, $2, NOW(), 'MANUAL',
+        $3, $4,
+        $5, $6, $7,
+        $8, $9, 'QUEUED', 0, NOW()
+    )
+    RETURNING id, job_id, retry_of_run_id, scheduled_for, trigger_source, trigger_idempotency_key, trigger_request_hash, event_type_snapshot, payload_snapshot, timeout_seconds, status, attempt_count, max_attempts, worker_id, fencing_token, lease_expires_at, heartbeat_at, retry_at, deadline_at, started_at, last_attempt_started_at, finished_at, cancel_requested_at, cancelled_at, cancel_reason, last_error, exit_code, result, created_at, updated_at, retry_delay_seconds
+), new_outbox AS (
+    INSERT INTO outbox_events (id, run_id, message, event_kind, status, created_at)
+    SELECT $10, id, $11, 'JOB_DISPATCH', 'PENDING', NOW()
+    FROM new_run
 )
-VALUES (
-    $1, $2, NOW(), 'MANUAL',
-    $3, $4,
-    $5, $6, $7, $8, $9,
-    'QUEUED', 0, NOW()
-)
-RETURNING id, job_id, retry_of_run_id, scheduled_for, trigger_source, trigger_idempotency_key, trigger_request_hash, event_type_snapshot, payload_snapshot, timeout_seconds, status, attempt_count, max_attempts, worker_id, fencing_token, lease_expires_at, heartbeat_at, retry_at, deadline_at, started_at, last_attempt_started_at, finished_at, cancel_requested_at, cancelled_at, cancel_reason, last_error, exit_code, result, created_at, updated_at, retry_delay_seconds
+SELECT id, job_id, scheduled_for, trigger_source, event_type_snapshot,
+       payload_snapshot, timeout_seconds, status, attempt_count, max_attempts,
+       created_at, updated_at
+FROM new_run
 `
 
-type ManualJobRunParams struct {
+type ManualJobRunWithOutboxParams struct {
 	ID                    uuid.UUID
 	JobID                 uuid.UUID
 	TriggerIdempotencyKey sql.NullString
@@ -785,10 +795,27 @@ type ManualJobRunParams struct {
 	TimeoutSeconds        int32
 	RetryDelaySeconds     int32
 	MaxAttempts           int32
+	OutboxID              uuid.UUID
+	Message               json.RawMessage
 }
 
-func (q *Queries) ManualJobRun(ctx context.Context, arg ManualJobRunParams) (JobRun, error) {
-	row := q.db.QueryRowContext(ctx, manualJobRun,
+type ManualJobRunWithOutboxRow struct {
+	ID                uuid.UUID
+	JobID             uuid.UUID
+	ScheduledFor      time.Time
+	TriggerSource     string
+	EventTypeSnapshot string
+	PayloadSnapshot   json.RawMessage
+	TimeoutSeconds    int32
+	Status            string
+	AttemptCount      int32
+	MaxAttempts       int32
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+func (q *Queries) ManualJobRunWithOutbox(ctx context.Context, arg ManualJobRunWithOutboxParams) (ManualJobRunWithOutboxRow, error) {
+	row := q.db.QueryRowContext(ctx, manualJobRunWithOutbox,
 		arg.ID,
 		arg.JobID,
 		arg.TriggerIdempotencyKey,
@@ -798,40 +825,23 @@ func (q *Queries) ManualJobRun(ctx context.Context, arg ManualJobRunParams) (Job
 		arg.TimeoutSeconds,
 		arg.RetryDelaySeconds,
 		arg.MaxAttempts,
+		arg.OutboxID,
+		arg.Message,
 	)
-	var i JobRun
+	var i ManualJobRunWithOutboxRow
 	err := row.Scan(
 		&i.ID,
 		&i.JobID,
-		&i.RetryOfRunID,
 		&i.ScheduledFor,
 		&i.TriggerSource,
-		&i.TriggerIdempotencyKey,
-		&i.TriggerRequestHash,
 		&i.EventTypeSnapshot,
 		&i.PayloadSnapshot,
 		&i.TimeoutSeconds,
 		&i.Status,
 		&i.AttemptCount,
 		&i.MaxAttempts,
-		&i.WorkerID,
-		&i.FencingToken,
-		&i.LeaseExpiresAt,
-		&i.HeartbeatAt,
-		&i.RetryAt,
-		&i.DeadlineAt,
-		&i.StartedAt,
-		&i.LastAttemptStartedAt,
-		&i.FinishedAt,
-		&i.CancelRequestedAt,
-		&i.CancelledAt,
-		&i.CancelReason,
-		&i.LastError,
-		&i.ExitCode,
-		&i.Result,
 		&i.CreatedAt,
 		&i.UpdatedAt,
-		&i.RetryDelaySeconds,
 	)
 	return i, err
 }

@@ -23,8 +23,8 @@ Edit SQL sources and configuration, not generated Go files.
 | `health.sql` | Database health check (`SELECT 1`) |
 | `jobs.sql` | Create, update, and load a job with a row lock |
 | `jobs_list.sql` | Fetch jobs, creation idempotency, busy-run check, paginated listing with nullable latest-run fields |
-| `job_runs.sql` | Run lookup/listing, expired-lease candidate scans, claim and lease fencing, heartbeat, success/failure/retry/cancel transitions, manual run snapshots |
-| `outbox.sql` | Pending event insertion, relay claims, publish completion/release, retry dispatch, dead-letter insertion and reads |
+| `job_runs.sql` | Run lookup/listing, expired-lease candidate scans, claim and lease fencing, heartbeat, success/failure/retry/cancel transitions, manual run snapshots with dispatch events |
+| `outbox.sql` | Relay claims, publish completion/release, retry dispatch, dead-letter insertion and reads |
 | `scheduler.sql` | Lock due jobs, isolate each occurrence with savepoints, insert one queued scheduled run with retry snapshots and its pending dispatch event, advance `next_run_at` |
 
 The package uses `database/sql` and application-generated UUIDv7 IDs. Nullable
@@ -38,14 +38,13 @@ The API calls `db.BeginTx` with read-committed isolation, then
 
 1. `GetJobForUpdate` locks the job row until commit or rollback.
 2. `GetManualRunByIdempotencyKey` checks for an existing run for that job/key.
-3. `ManualJobRun` inserts the run with snapshots supplied from the locked job.
-4. `CreateOutboxRecord` inserts the dispatch event with `{"run_id":"..."}`.
+3. `ManualJobRunWithOutbox` inserts the run with snapshots from the locked job
+   and creates its dispatch event in the same SQL statement.
 
-The caller commits after both inserts or rolls back on failure. A replay rolls
+The caller commits after the statement or rolls back on failure. A replay rolls
 back the read-only transaction and returns the existing run. The job lock
 serializes concurrent trigger requests; the unique manual-trigger index also
-enforces uniqueness in PostgreSQL. Calling either insert on the pool directly
-does not provide atomicity across the two writes.
+enforces uniqueness in PostgreSQL.
 
 The relay owns outbox publishing; the worker owns claims and handler outcomes;
 the watcher owns proactive recovery of expired `RUNNING` leases. See [database

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -240,7 +241,10 @@ func TestSustainedTriggerRate(t *testing.T) {
 	expectedWorkers := expectedWorkerCount(t)
 	consumerCount := waitForWorkerConsumers(t, ctx, client, expectedWorkers)
 	jobID := createJob(t, ctx, client, apiURL, "MANUAL", nil)
-	type triggerResult struct{ err error }
+	type triggerResult struct {
+		err     error
+		latency time.Duration
+	}
 	results := make(chan triggerResult, rate*int(duration/time.Second)+rate+1)
 
 	// [1] Offer requests on a fixed clock so worker completion speed cannot throttle arrivals.
@@ -273,27 +277,39 @@ produce:
 			for i := 0; i < batch; i++ {
 				sent++
 				go func() {
+					requestStarted := time.Now()
 					resp, err := client.Do(buildRequest(ctx, http.MethodPost, apiURL+"/v1/job/trigger/"+jobID, nil, uuid.NewString()))
 					if err != nil {
-						results <- triggerResult{err: err}
+						results <- triggerResult{err: err, latency: time.Since(requestStarted)}
 						return
 					}
 					defer resp.Body.Close()
 					if resp.StatusCode != http.StatusAccepted {
-						results <- triggerResult{err: fmt.Errorf("trigger HTTP %d: %s", resp.StatusCode, readResponse(resp))}
+						results <- triggerResult{err: fmt.Errorf("trigger HTTP %d: %s", resp.StatusCode, readResponse(resp)), latency: time.Since(requestStarted)}
 						return
 					}
-					results <- triggerResult{}
+					results <- triggerResult{latency: time.Since(requestStarted)}
 				}()
 			}
 		}
 	}
 	produceElapsed := time.Since(started)
 	triggerErrors := 0
+	triggerLatencies := make([]time.Duration, 0, sent)
 	for i := 0; i < sent; i++ {
-		if result := <-results; result.err != nil {
+		result := <-results
+		triggerLatencies = append(triggerLatencies, result.latency)
+		if result.err != nil {
 			triggerErrors++
 		}
+	}
+	var triggerP50, triggerP95, triggerP99 time.Duration
+	if len(triggerLatencies) > 0 {
+		sort.Slice(triggerLatencies, func(i, j int) bool { return triggerLatencies[i] < triggerLatencies[j] })
+		latencyAt := func(percentile float64) time.Duration {
+			return triggerLatencies[int(float64(len(triggerLatencies)-1)*percentile)]
+		}
+		triggerP50, triggerP95, triggerP99 = latencyAt(0.50), latencyAt(0.95), latencyAt(0.99)
 	}
 
 	// [2] Snapshot the queue at the end of the 100-RPS offer, then let all accepted runs drain.
@@ -337,7 +353,7 @@ produce:
 	triggerFailureRate := float64(triggerErrors) / float64(max(sent, 1))
 	offeredRPS := float64(sent) / produceElapsed.Seconds()
 	completedAtCutoffRPS := float64(completedAtCutoff) / produceElapsed.Seconds()
-	t.Logf("target_rps=%d offered=%d submitted_runs=%d completed_during_offer=%d succeeded_total=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% queue_at_cutoff=%d workers=%d consumers=%d peak_running=%d peak_owners=%d produce_seconds=%.3f drain_seconds=%.3f total_seconds=%.3f offered_rps=%.2f completed_during_offer_rps=%.2f completed_jobs_per_second=%.2f", rate, sent, submitted, completedAtCutoff, succeeded, jobFailures, published, attemptTotal, triggerErrors, 100*jobFailureRate, 100*triggerFailureRate, queued, expectedWorkers, consumerCount, maxRunning, maxOwners, produceElapsed.Seconds(), drainElapsed.Seconds(), totalElapsed.Seconds(), offeredRPS, completedAtCutoffRPS, float64(succeeded)/totalElapsed.Seconds())
+	t.Logf("target_rps=%d offered=%d submitted_runs=%d completed_during_offer=%d succeeded_total=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% trigger_p50=%s trigger_p95=%s trigger_p99=%s queue_at_cutoff=%d workers=%d consumers=%d peak_running=%d peak_owners=%d produce_seconds=%.3f drain_seconds=%.3f total_seconds=%.3f offered_rps=%.2f completed_during_offer_rps=%.2f completed_jobs_per_second=%.2f", rate, sent, submitted, completedAtCutoff, succeeded, jobFailures, published, attemptTotal, triggerErrors, 100*jobFailureRate, 100*triggerFailureRate, triggerP50, triggerP95, triggerP99, queued, expectedWorkers, consumerCount, maxRunning, maxOwners, produceElapsed.Seconds(), drainElapsed.Seconds(), totalElapsed.Seconds(), offeredRPS, completedAtCutoffRPS, float64(succeeded)/totalElapsed.Seconds())
 	if offeredRPS < float64(rate)*0.95 {
 		t.Fatalf("load generator achieved %.2f requests/s; target was %d/s", offeredRPS, rate)
 	}

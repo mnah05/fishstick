@@ -45,18 +45,26 @@ GROUP BY status
 ORDER BY status;
 
 -- name: ManualJobRun :one
+WITH job AS MATERIALIZED (
+    SELECT j.id, j.event_type, j.payload, j.timeout_seconds, j.retry_delay_seconds, j.max_attempts
+    FROM jobs AS j
+    WHERE j.id = sqlc.arg('job_id')
+    FOR SHARE
+)
 INSERT INTO job_runs (
     id, job_id, scheduled_for, trigger_source,
     trigger_idempotency_key, trigger_request_hash,
     event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
     status, attempt_count, created_at
 )
-VALUES (
-    $1, $2, NOW(), 'MANUAL',
-    $3, $4,
-    $5, $6, $7, $8, $9,
+SELECT
+    sqlc.arg('id'), job.id, NOW(), 'MANUAL',
+    sqlc.arg('trigger_idempotency_key'), sqlc.arg('trigger_request_hash'),
+    job.event_type, job.payload, job.timeout_seconds, job.retry_delay_seconds, job.max_attempts,
     'QUEUED', 0, NOW()
-)
+FROM job
+ON CONFLICT (job_id, trigger_idempotency_key) WHERE trigger_source = 'MANUAL'
+DO NOTHING
 RETURNING *;
 
 -- name: FailExpiredRun :execrows

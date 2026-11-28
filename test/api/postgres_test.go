@@ -24,7 +24,7 @@ func waitForJobLockWaiters(t *testing.T, db *sql.DB, count int) {
 		err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity
    WHERE application_name = current_setting('application_name')
      AND state = 'active' AND wait_event_type = 'Lock'
-     AND query LIKE '-- name: GetJobForUpdate%'`).Scan(&got)
+     AND (query LIKE '-- name: GetJobForUpdate%' OR query LIKE '-- name: ManualJobRun%')`).Scan(&got)
 		if err != nil {
 			t.Fatal(err)
 		}

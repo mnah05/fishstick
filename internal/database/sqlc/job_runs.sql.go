@@ -8,7 +8,6 @@ package sqlc
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -760,44 +759,42 @@ func (q *Queries) ListRunsPage(ctx context.Context, arg ListRunsPageParams) ([]J
 }
 
 const manualJobRun = `-- name: ManualJobRun :one
+WITH job AS MATERIALIZED (
+    SELECT j.id, j.event_type, j.payload, j.timeout_seconds, j.retry_delay_seconds, j.max_attempts
+    FROM jobs AS j
+    WHERE j.id = $4
+    FOR SHARE
+)
 INSERT INTO job_runs (
     id, job_id, scheduled_for, trigger_source,
     trigger_idempotency_key, trigger_request_hash,
     event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
     status, attempt_count, created_at
 )
-VALUES (
-    $1, $2, NOW(), 'MANUAL',
-    $3, $4,
-    $5, $6, $7, $8, $9,
+SELECT
+    $1, job.id, NOW(), 'MANUAL',
+    $2, $3,
+    job.event_type, job.payload, job.timeout_seconds, job.retry_delay_seconds, job.max_attempts,
     'QUEUED', 0, NOW()
-)
+FROM job
+ON CONFLICT (job_id, trigger_idempotency_key) WHERE trigger_source = 'MANUAL'
+DO NOTHING
 RETURNING id, job_id, retry_of_run_id, scheduled_for, trigger_source, trigger_idempotency_key, trigger_request_hash, event_type_snapshot, payload_snapshot, timeout_seconds, status, attempt_count, max_attempts, worker_id, fencing_token, lease_expires_at, heartbeat_at, retry_at, deadline_at, started_at, last_attempt_started_at, finished_at, cancel_requested_at, cancelled_at, cancel_reason, last_error, exit_code, result, created_at, updated_at, retry_delay_seconds
 `
 
 type ManualJobRunParams struct {
 	ID                    uuid.UUID
-	JobID                 uuid.UUID
 	TriggerIdempotencyKey sql.NullString
 	TriggerRequestHash    sql.NullString
-	EventTypeSnapshot     string
-	PayloadSnapshot       json.RawMessage
-	TimeoutSeconds        int32
-	RetryDelaySeconds     int32
-	MaxAttempts           int32
+	JobID                 uuid.UUID
 }
 
 func (q *Queries) ManualJobRun(ctx context.Context, arg ManualJobRunParams) (JobRun, error) {
 	row := q.db.QueryRowContext(ctx, manualJobRun,
 		arg.ID,
-		arg.JobID,
 		arg.TriggerIdempotencyKey,
 		arg.TriggerRequestHash,
-		arg.EventTypeSnapshot,
-		arg.PayloadSnapshot,
-		arg.TimeoutSeconds,
-		arg.RetryDelaySeconds,
-		arg.MaxAttempts,
+		arg.JobID,
 	)
 	var i JobRun
 	err := row.Scan(

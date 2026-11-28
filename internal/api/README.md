@@ -155,21 +155,17 @@ The handler in [api.runs.go](api.runs.go) performs these steps:
 
 1. Validate the job UUID, header, and absence of a body.
 2. Begin a read-committed transaction and bind queries with `WithTx`.
-3. Load the job with `GetJobForUpdate`, holding its row lock.
-4. Look up the key for that job. Return the existing run if its hash matches;
-   return `409 IDEMPOTENCY_KEY_REUSED` otherwise. Release the lock by rolling back
-   the read-only transaction before responding.
-5. Allocate UUIDv7 IDs and call `ManualJobRun` to insert a `QUEUED` run with zero
-   attempts and `scheduled_for = NOW()`. Copy event type, payload, timeout,
-   retry delay, and maximum attempts from the locked job.
-6. Call `CreateOutboxRecord` separately to insert a `PENDING`, `JOB_DISPATCH`
-   event with a message containing the run ID.
-7. Commit, then return `202` with the run. An error before commit rolls back both
-   inserts.
+3. Allocate UUIDv7 IDs and call `ManualJobRun`. Its SQL statement locks the job
+   with `FOR SHARE`, copies the snapshot into a `QUEUED` run, and uses the
+   idempotency unique index to suppress duplicate inserts.
+4. On conflict, look up the existing run. Return it when the request hash
+   matches; return `409 IDEMPOTENCY_KEY_REUSED` otherwise.
+5. Insert a `PENDING`, `JOB_DISPATCH` outbox event with the run ID.
+6. Commit, then return `202` with the run. An error before commit rolls back both
+   inserts. Concurrent triggers share the job lock; updates still use
+   `GetJobForUpdate` and wait for trigger transactions.
 
-The lock serializes triggers for the same job. Once a waiting transaction gets
-the lock, its next query sees any run committed by the previous request. A
-unique index on the job/key pair provides database-level duplicate protection.
+The unique index on the job/key pair provides database-level duplicate protection.
 Keys are scoped to each job. Because no request body is accepted, the hash is
 computed from an empty object; a changed job definition does not change the
 meaning of an already-used key. Replay returns the stored run's current state.

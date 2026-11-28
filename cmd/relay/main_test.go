@@ -27,21 +27,31 @@ func (p *fakePublisher) Publish(_ context.Context, body []byte) error {
 	return nil
 }
 
-func TestBackoffCapsAtFiveMinutes(t *testing.T) {
-	for _, tc := range []struct {
-		attempts int32
-		want     time.Duration
-	}{
-		{attempts: 0, want: time.Second},
-		{attempts: 1, want: 2 * time.Second},
-		{attempts: 8, want: 256 * time.Second},
-		{attempts: 9, want: 5 * time.Minute},
-		{attempts: 100, want: 5 * time.Minute},
-	} {
-		if got := backoff(tc.attempts); got != tc.want {
-			t.Errorf("backoff(%d) = %s, want %s", tc.attempts, got, tc.want)
-		}
+func FuzzBackoffIsBoundedAndMonotonic(f *testing.F) {
+	for _, attempts := range []int32{0, 1, 8, 9, 10, 100, 1<<31 - 1} {
+		f.Add(attempts)
 	}
+	f.Fuzz(func(t *testing.T, attempts int32) {
+		if attempts < 0 {
+			t.Skip()
+		}
+
+		got := backoff(attempts)
+		if got < time.Second || got > 5*time.Minute {
+			t.Fatalf("backoff(%d) = %s, want within [1s, 5m]", attempts, got)
+		}
+		if attempts < 9 && got != time.Second<<attempts {
+			t.Fatalf("backoff(%d) = %s, want exponential delay", attempts, got)
+		}
+		if attempts >= 9 && got != 5*time.Minute {
+			t.Fatalf("backoff(%d) = %s, want five-minute cap", attempts, got)
+		}
+		if attempts < 1<<31-1 {
+			if next := backoff(attempts + 1); next < got {
+				t.Fatalf("backoff decreased from %s at attempt %d to %s", got, attempts, next)
+			}
+		}
+	})
 }
 
 func TestProcessBatchReleasesFailureAndPublishesAfterRetry(t *testing.T) {

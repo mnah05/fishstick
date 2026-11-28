@@ -34,18 +34,16 @@ database models into JSON response types rather than exposing SQL null wrappers.
 ## Manual-trigger transaction
 
 The API calls `db.BeginTx` with read-committed isolation, then
-`queries.WithTx(tx)`. All these queries run on the same transaction:
+`queries.WithTx(tx)`. `ManualJobRun` uses one SQL statement to lock the job with
+`FOR SHARE`, copy its snapshot into a queued run, and suppress duplicate keys
+through the unique index. On conflict, the API looks up and returns the
+existing run when the request hash matches.
 
-1. `GetJobForUpdate` locks the job row until commit or rollback.
-2. `GetManualRunByIdempotencyKey` checks for an existing run for that job/key.
-3. `ManualJobRun` inserts the run with snapshots supplied from the locked job.
-4. `CreateOutboxRecord` inserts the dispatch event with `{"run_id":"..."}`.
-
-The caller commits after both inserts or rolls back on failure. A replay rolls
-back the read-only transaction and returns the existing run. The job lock
-serializes concurrent trigger requests; the unique manual-trigger index also
-enforces uniqueness in PostgreSQL. Calling either insert on the pool directly
-does not provide atomicity across the two writes.
+`CreateOutboxRecord` inserts the `{"run_id":"..."}` dispatch event in the same
+transaction. The caller commits after both inserts or rolls back on failure.
+Concurrent triggers share the job lock; job updates still take `FOR UPDATE` and
+wait for trigger transactions. Calling either insert on the pool directly does
+not provide atomicity across the two writes.
 
 The relay owns outbox publishing; the worker owns claims and handler outcomes;
 the watcher owns proactive recovery of expired `RUNNING` leases. See [database
@@ -66,5 +64,5 @@ when claiming (see `ClaimRunToRunning`). An expired `RUNNING` lease can be
 reclaimed with a new fencing token when a worker is already handling a delivery,
 or proactively moved to retry/dead-letter by `cmd/watcher`. Validation,
 `UpdateJob`, and the final `GetJob` run before commit; errors roll back the
-transaction. This uses the same job lock as manual triggers. Worker claims keep
-job-before-run lock ordering.
+transaction. Updates use `FOR UPDATE`, which conflicts with manual triggers'
+shared lock. Worker claims keep job-before-run lock ordering.

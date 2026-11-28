@@ -93,14 +93,13 @@ func (q *Queries) CompleteOutboxPublish(ctx context.Context, arg CompleteOutboxP
 	return result.RowsAffected()
 }
 
-const createOutboxRecord = `-- name: CreateOutboxRecord :one
+const createOutboxRecord = `-- name: CreateOutboxRecord :exec
 INSERT INTO outbox_events (
     id, run_id, message, event_kind, status, created_at
 )
 VALUES (
     $1, $2, $3, 'JOB_DISPATCH', 'PENDING', NOW()
 )
-RETURNING id, run_id, event_kind, message, status, publish_attempts, available_at, locked_by, locked_until, published_at, last_error, created_at
 `
 
 type CreateOutboxRecordParams struct {
@@ -109,24 +108,9 @@ type CreateOutboxRecordParams struct {
 	Message json.RawMessage
 }
 
-func (q *Queries) CreateOutboxRecord(ctx context.Context, arg CreateOutboxRecordParams) (OutboxEvent, error) {
-	row := q.db.QueryRowContext(ctx, createOutboxRecord, arg.ID, arg.RunID, arg.Message)
-	var i OutboxEvent
-	err := row.Scan(
-		&i.ID,
-		&i.RunID,
-		&i.EventKind,
-		&i.Message,
-		&i.Status,
-		&i.PublishAttempts,
-		&i.AvailableAt,
-		&i.LockedBy,
-		&i.LockedUntil,
-		&i.PublishedAt,
-		&i.LastError,
-		&i.CreatedAt,
-	)
-	return i, err
+func (q *Queries) CreateOutboxRecord(ctx context.Context, arg CreateOutboxRecordParams) error {
+	_, err := q.db.ExecContext(ctx, createOutboxRecord, arg.ID, arg.RunID, arg.Message)
+	return err
 }
 
 const getDeadLetter = `-- name: GetDeadLetter :one

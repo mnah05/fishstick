@@ -87,56 +87,50 @@ func (s *server) triggerJob(c echo.Context) error {
 	}
 	defer tx.Rollback()
 
-	// Serialize triggers for this job and keep its snapshot stable until commit.
-	job, err := qtx.GetJobForUpdate(ctx, jobID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
-	}
-	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load job", nil)
-	}
-
-	existing, err := qtx.GetManualRunByIdempotencyKey(ctx, sqlc.GetManualRunByIdempotencyKeyParams{
-		JobID:                 jobID,
-		TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
-	})
-	if err == nil {
-		// Release the lock before writing the replay response; no writes were made.
-		if err := tx.Rollback(); err != nil {
-			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
-		}
-		if !existing.TriggerRequestHash.Valid || existing.TriggerRequestHash.String != hash {
-			return writeAPIError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "idempotency key was already used with a different request body", nil)
-		}
-		return c.JSON(http.StatusAccepted, runToResponse(existing))
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to lookup idempotency key", nil)
-	}
-
 	runID, err := uuid.NewV7()
 	if err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate run ID", nil)
+	}
+	run, err := qtx.ManualJobRun(ctx, sqlc.ManualJobRunParams{
+		ID: runID, JobID: jobID,
+		TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
+		TriggerRequestHash:    sql.NullString{String: hash, Valid: true},
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		// The unique index arbitrates concurrent retries with the same key.
+		existing, lookupErr := qtx.GetManualRunByIdempotencyKey(ctx, sqlc.GetManualRunByIdempotencyKeyParams{
+			JobID:                 jobID,
+			TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
+		})
+		if lookupErr == nil {
+			if err := tx.Rollback(); err != nil {
+				return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
+			}
+			if !existing.TriggerRequestHash.Valid || existing.TriggerRequestHash.String != hash {
+				return writeAPIError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "idempotency key was already used with a different request body", nil)
+			}
+			return c.JSON(http.StatusAccepted, runToResponse(existing))
+		}
+		if !errors.Is(lookupErr, sql.ErrNoRows) {
+			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to lookup idempotency key", nil)
+		}
+		if err := tx.Rollback(); err != nil {
+			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
+		}
+		return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
+	}
+	if err != nil {
+		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run", nil)
 	}
 	outboxID, err := uuid.NewV7()
 	if err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate outbox ID", nil)
 	}
-	run, err := qtx.ManualJobRun(ctx, sqlc.ManualJobRunParams{
-		ID: runID, JobID: job.ID,
-		TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
-		TriggerRequestHash:    sql.NullString{String: hash, Valid: true},
-		EventTypeSnapshot:     job.EventType, PayloadSnapshot: job.Payload,
-		TimeoutSeconds: job.TimeoutSeconds, RetryDelaySeconds: job.RetryDelaySeconds, MaxAttempts: job.MaxAttempts,
-	})
-	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run", nil)
-	}
 	message, err := messaging.EncodeDispatch(run.ID)
 	if err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
 	}
-	if _, err := qtx.CreateOutboxRecord(ctx, sqlc.CreateOutboxRecordParams{
+	if err := qtx.CreateOutboxRecord(ctx, sqlc.CreateOutboxRecordParams{
 		ID: outboxID, RunID: run.ID, Message: message,
 	}); err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create dispatch event", nil)

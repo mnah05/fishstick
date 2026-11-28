@@ -148,3 +148,32 @@ docker compose -p fishstick-e2e \
   --profile e2e run --build --no-deps --rm e2e \
   go test -count=1 -timeout=12m -v ./test/e2e -run '^TestSustainedTriggerRate$'
 ```
+
+## Manual-trigger contention run — 2026-11-29
+
+This run compared trigger response latency before and after manual triggers
+changed from an exclusive job lock to a shared snapshot lock. `ManualJobRun`
+now reads the job and inserts the run in one SQL statement. The API no longer
+performs a preliminary idempotency lookup on successful requests.
+
+Both sides used one API, nine workers, PostgreSQL, RabbitMQ, a 50 ms worker
+handler, and a one-second offer at 2,000 triggers per second. The E2E test
+measured the time from `client.Do` until it received response headers. It
+checked that every accepted run succeeded and its dispatch was published.
+
+| Metric | Before, median of 5 | After, median of 6 |
+| --- | ---: | ---: |
+| Trigger p50 | 1.376 s, range 835–1,532 ms | 28.2 ms, range 16.3–114.2 ms |
+| Trigger p95 | 2.414 s, range 1,657–2,875 ms | 125 ms, range 54–456 ms |
+| Trigger errors | 0 | 0 |
+| End-to-end completion rate | 143.6 jobs/s | 149.5 jobs/s |
+
+The trigger p50 fell 48.7 times and p95 fell 19.3 times. One baseline trial and
+two post-change trials were excluded because the load generator offered less
+than 95% of the target rate. Every included trial offered 1,940 or more
+triggers and had no trigger or job failures.
+
+The end-to-end rate did not improve by 100 times. Nine workers with a 50 ms
+handler have a 180 jobs/s service-time ceiling, close to the measured rates.
+This change reduces API trigger wait under same-job contention; worker capacity
+still limits completed-job throughput in this setup.

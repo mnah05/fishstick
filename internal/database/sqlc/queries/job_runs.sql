@@ -44,20 +44,30 @@ WHERE job_id = $1
 GROUP BY status
 ORDER BY status;
 
--- name: ManualJobRun :one
-INSERT INTO job_runs (
-    id, job_id, scheduled_for, trigger_source,
-    trigger_idempotency_key, trigger_request_hash,
-    event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
-    status, attempt_count, created_at
+-- name: ManualJobRunWithOutbox :one
+WITH new_run AS (
+    INSERT INTO job_runs (
+        id, job_id, scheduled_for, trigger_source,
+        trigger_idempotency_key, trigger_request_hash,
+        event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
+        status, attempt_count, created_at
+    )
+    VALUES (
+        sqlc.arg('id'), sqlc.arg('job_id'), NOW(), 'MANUAL',
+        sqlc.arg('trigger_idempotency_key'), sqlc.arg('trigger_request_hash'),
+        sqlc.arg('event_type_snapshot'), sqlc.arg('payload_snapshot'), sqlc.arg('timeout_seconds'),
+        sqlc.arg('retry_delay_seconds'), sqlc.arg('max_attempts'), 'QUEUED', 0, NOW()
+    )
+    RETURNING *
+), new_outbox AS (
+    INSERT INTO outbox_events (id, run_id, message, event_kind, status, created_at)
+    SELECT sqlc.arg('outbox_id'), id, sqlc.arg('message'), 'JOB_DISPATCH', 'PENDING', NOW()
+    FROM new_run
 )
-VALUES (
-    $1, $2, NOW(), 'MANUAL',
-    $3, $4,
-    $5, $6, $7, $8, $9,
-    'QUEUED', 0, NOW()
-)
-RETURNING *;
+SELECT id, job_id, scheduled_for, trigger_source, event_type_snapshot,
+       payload_snapshot, timeout_seconds, status, attempt_count, max_attempts,
+       created_at, updated_at
+FROM new_run;
 
 -- name: FailExpiredRun :execrows
 UPDATE job_runs SET status = 'FAILED',

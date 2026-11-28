@@ -122,29 +122,24 @@ func (s *server) triggerJob(c echo.Context) error {
 	if err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate outbox ID", nil)
 	}
-	run, err := qtx.ManualJobRun(ctx, sqlc.ManualJobRunParams{
-		ID: runID, JobID: job.ID,
+	message, err := messaging.EncodeDispatch(runID)
+	if err != nil {
+		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
+	}
+	run, err := qtx.ManualJobRunWithOutbox(ctx, sqlc.ManualJobRunWithOutboxParams{
+		ID: runID, JobID: job.ID, OutboxID: outboxID, Message: message,
 		TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
 		TriggerRequestHash:    sql.NullString{String: hash, Valid: true},
 		EventTypeSnapshot:     job.EventType, PayloadSnapshot: job.Payload,
 		TimeoutSeconds: job.TimeoutSeconds, RetryDelaySeconds: job.RetryDelaySeconds, MaxAttempts: job.MaxAttempts,
 	})
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run", nil)
-	}
-	message, err := messaging.EncodeDispatch(run.ID)
-	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
-	}
-	if _, err := qtx.CreateOutboxRecord(ctx, sqlc.CreateOutboxRecordParams{
-		ID: outboxID, RunID: run.ID, Message: message,
-	}); err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create dispatch event", nil)
+		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run and dispatch event", nil)
 	}
 	if err := tx.Commit(); err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to commit triggered run", nil)
 	}
-	return c.JSON(http.StatusAccepted, runToResponse(run))
+	return c.JSON(http.StatusAccepted, manualRunWithOutboxToResponse(run))
 }
 
 // getJobRun returns one run by id; it must belong to the given job.
@@ -332,6 +327,17 @@ func runToResponse(run sqlc.JobRun) RunResponse {
 		FinishedAt: nullTimePtr(run.FinishedAt), CancelRequestedAt: nullTimePtr(run.CancelRequestedAt),
 		CancelledAt: nullTimePtr(run.CancelledAt), CancelReason: nullStringPtr(run.CancelReason),
 		LastError: nullStringPtr(run.LastError), ExitCode: nullInt32Ptr(run.ExitCode), Result: nullRawMessage(run.Result),
+		CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
+	}
+}
+
+func manualRunWithOutboxToResponse(run sqlc.ManualJobRunWithOutboxRow) RunResponse {
+	return RunResponse{
+		ID: run.ID.String(), JobID: run.JobID.String(),
+		TriggerSource: run.TriggerSource, ScheduledFor: run.ScheduledFor,
+		EventType: run.EventTypeSnapshot, Payload: run.PayloadSnapshot,
+		TimeoutSeconds: run.TimeoutSeconds, Status: run.Status,
+		AttemptCount: run.AttemptCount, MaxAttempts: run.MaxAttempts,
 		CreatedAt: run.CreatedAt, UpdatedAt: run.UpdatedAt,
 	}
 }

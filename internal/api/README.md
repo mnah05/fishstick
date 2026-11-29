@@ -155,12 +155,15 @@ The handler in [api.runs.go](api.runs.go) performs these steps:
 
 1. Validate the job UUID, header, and absence of a body.
 2. Begin a read-committed transaction and bind queries with `WithTx`.
-3. Allocate UUIDv7 IDs and call `ManualJobRun`. Its SQL statement locks the job
-   with `FOR SHARE`, copies the snapshot into a `QUEUED` run, and uses the
-   idempotency unique index to suppress duplicate inserts.
-4. On conflict, look up the existing run. Return it when the request hash
+3. Allocate UUIDv7 IDs and encode the dispatch message.
+4. Call `ManualJobRunWithOutbox`. One SQL statement takes a `FOR SHARE` snapshot
+   of the job, inserts a `QUEUED` run with zero attempts and
+   `scheduled_for = NOW()`, and inserts its `PENDING`, `JOB_DISPATCH` event. The
+   statement copies event type, payload, timeout, retry delay, and maximum
+   attempts from the job, and uses the idempotency unique index to suppress
+   duplicate inserts.
+5. On conflict, look up the existing run. Return it when the request hash
    matches; return `409 IDEMPOTENCY_KEY_REUSED` otherwise.
-5. Insert a `PENDING`, `JOB_DISPATCH` outbox event with the run ID.
 6. Commit, then return `202` with the run. An error before commit rolls back both
    inserts. Concurrent triggers share the job lock; updates still use
    `GetJobForUpdate` and wait for trigger transactions.

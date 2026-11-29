@@ -44,28 +44,37 @@ WHERE job_id = $1
 GROUP BY status
 ORDER BY status;
 
--- name: ManualJobRun :one
+-- name: ManualJobRunWithOutbox :one
 WITH job AS MATERIALIZED (
     SELECT j.id, j.event_type, j.payload, j.timeout_seconds, j.retry_delay_seconds, j.max_attempts
     FROM jobs AS j
     WHERE j.id = sqlc.arg('job_id')
     FOR SHARE
+), new_run AS (
+    INSERT INTO job_runs (
+        id, job_id, scheduled_for, trigger_source,
+        trigger_idempotency_key, trigger_request_hash,
+        event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
+        status, attempt_count, created_at
+    )
+    SELECT
+        sqlc.arg('id'), job.id, NOW(), 'MANUAL',
+        sqlc.arg('trigger_idempotency_key'), sqlc.arg('trigger_request_hash'),
+        job.event_type, job.payload, job.timeout_seconds, job.retry_delay_seconds, job.max_attempts,
+        'QUEUED', 0, NOW()
+    FROM job
+    ON CONFLICT (job_id, trigger_idempotency_key) WHERE trigger_source = 'MANUAL'
+    DO NOTHING
+    RETURNING *
+), new_outbox AS (
+    INSERT INTO outbox_events (id, run_id, message, event_kind, status, created_at)
+    SELECT sqlc.arg('outbox_id'), id, sqlc.arg('message'), 'JOB_DISPATCH', 'PENDING', NOW()
+    FROM new_run
 )
-INSERT INTO job_runs (
-    id, job_id, scheduled_for, trigger_source,
-    trigger_idempotency_key, trigger_request_hash,
-    event_type_snapshot, payload_snapshot, timeout_seconds, retry_delay_seconds, max_attempts,
-    status, attempt_count, created_at
-)
-SELECT
-    sqlc.arg('id'), job.id, NOW(), 'MANUAL',
-    sqlc.arg('trigger_idempotency_key'), sqlc.arg('trigger_request_hash'),
-    job.event_type, job.payload, job.timeout_seconds, job.retry_delay_seconds, job.max_attempts,
-    'QUEUED', 0, NOW()
-FROM job
-ON CONFLICT (job_id, trigger_idempotency_key) WHERE trigger_source = 'MANUAL'
-DO NOTHING
-RETURNING *;
+SELECT id, job_id, scheduled_for, trigger_source, event_type_snapshot,
+       payload_snapshot, timeout_seconds, status, attempt_count, max_attempts,
+       created_at, updated_at
+FROM new_run;
 
 -- name: FailExpiredRun :execrows
 UPDATE job_runs SET status = 'FAILED',

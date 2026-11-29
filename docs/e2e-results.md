@@ -152,9 +152,10 @@ docker compose -p fishstick-e2e \
 ## Manual-trigger contention run — 2026-11-29
 
 This run compared trigger response latency before and after manual triggers
-changed from an exclusive job lock to a shared snapshot lock. `ManualJobRun`
-now reads the job and inserts the run in one SQL statement. The API no longer
-performs a preliminary idempotency lookup on successful requests.
+changed from an exclusive job lock to a shared snapshot lock. `ManualJobRunWithOutbox`
+now reads the job, inserts the run, and inserts its dispatch event in one SQL
+statement. The API no longer performs a preliminary idempotency lookup on
+successful requests.
 
 Both sides used one API, nine workers, PostgreSQL, RabbitMQ, a 50 ms worker
 handler, and a one-second offer at 2,000 triggers per second. The E2E test

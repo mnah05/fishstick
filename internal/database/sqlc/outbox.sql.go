@@ -93,42 +93,6 @@ func (q *Queries) CompleteOutboxPublish(ctx context.Context, arg CompleteOutboxP
 	return result.RowsAffected()
 }
 
-const createOutboxRecord = `-- name: CreateOutboxRecord :one
-INSERT INTO outbox_events (
-    id, run_id, message, event_kind, status, created_at
-)
-VALUES (
-    $1, $2, $3, 'JOB_DISPATCH', 'PENDING', NOW()
-)
-RETURNING id, run_id, event_kind, message, status, publish_attempts, available_at, locked_by, locked_until, published_at, last_error, created_at
-`
-
-type CreateOutboxRecordParams struct {
-	ID      uuid.UUID
-	RunID   uuid.UUID
-	Message json.RawMessage
-}
-
-func (q *Queries) CreateOutboxRecord(ctx context.Context, arg CreateOutboxRecordParams) (OutboxEvent, error) {
-	row := q.db.QueryRowContext(ctx, createOutboxRecord, arg.ID, arg.RunID, arg.Message)
-	var i OutboxEvent
-	err := row.Scan(
-		&i.ID,
-		&i.RunID,
-		&i.EventKind,
-		&i.Message,
-		&i.Status,
-		&i.PublishAttempts,
-		&i.AvailableAt,
-		&i.LockedBy,
-		&i.LockedUntil,
-		&i.PublishedAt,
-		&i.LastError,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
 const getDeadLetter = `-- name: GetDeadLetter :one
 SELECT run_id, job_id, failure_reason, last_error, attempt_count, failed_at, resolution_status, resolved_at, retry_run_id, raw_message FROM dead_letter_jobs WHERE run_id = $1
 `

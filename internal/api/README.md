@@ -159,12 +159,11 @@ The handler in [api.runs.go](api.runs.go) performs these steps:
 4. Look up the key for that job. Return the existing run if its hash matches;
    return `409 IDEMPOTENCY_KEY_REUSED` otherwise. Release the lock by rolling back
    the read-only transaction before responding.
-5. Allocate UUIDv7 IDs and call `ManualJobRun` to insert a `QUEUED` run with zero
-   attempts and `scheduled_for = NOW()`. Copy event type, payload, timeout,
-   retry delay, and maximum attempts from the locked job.
-6. Call `CreateOutboxRecord` separately to insert a `PENDING`, `JOB_DISPATCH`
-   event with a message containing the run ID.
-7. Commit, then return `202` with the run. An error before commit rolls back both
+5. Allocate UUIDv7 IDs, encode the dispatch message, then call
+   `ManualJobRunWithOutbox`. One SQL statement inserts a `QUEUED` run with zero
+   attempts, snapshots the locked job settings, and inserts its `PENDING`,
+   `JOB_DISPATCH` event.
+6. Commit, then return `202` with the run. An error before commit rolls back both
    inserts.
 
 The lock serializes triggers for the same job. Once a waiting transaction gets

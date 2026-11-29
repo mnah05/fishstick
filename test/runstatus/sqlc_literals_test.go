@@ -82,7 +82,7 @@ func TestSQLRunStatusesMatchRegistryAndHaveWriters(t *testing.T) {
 		}
 	}
 	writers := map[string][]string{
-		runstatus.Queued:          {"ManualJobRun", "CreateScheduledRun"},
+		runstatus.Queued:          {"ManualJobRunWithOutbox", "CreateScheduledRun"},
 		runstatus.Running:         {"ClaimRunToRunning"},
 		runstatus.RetryWait:       {"ScheduleRunRetry"},
 		runstatus.CancelRequested: {"CancelRun"},

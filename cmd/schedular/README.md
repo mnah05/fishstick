@@ -19,9 +19,16 @@ the worker claims and executes each run. See [the state machine guide](../../doc
 for run and outbox transitions.
 
 The scheduler uses `DATABASE_*` plus `SCHEDULER_*` settings from
-[`internal/config/.env.example`](../../internal/config/.env.example). Start it
+[`.env.example`](../../.env.example). Start it
 with the other pipeline processes:
 
 ```sh
 go run ./cmd/schedular
 ```
+
+## Database access
+
+One database deadline covers the entire batch. Savepoints isolate individual
+errors but do not restart the deadline.
+See [pool overrides](../../internal/config/README.md#per-service-overrides) and
+[timeout troubleshooting](../../internal/database/README.md#timeout-troubleshooting).

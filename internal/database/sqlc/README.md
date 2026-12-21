@@ -1,9 +1,8 @@
 # Database queries
 
 SQL sources live in `queries/`. SQLC reads `../migrations/` as its schema;
-those migration files are the source of truth for database changes. Apply them
-with the goose CLI:
-`goose -dir internal/database/migrations postgres "$DATABASE_URL" up`.
+those migration files are the source of truth for database changes. Follow the
+[local setup guide](../README.md#local-setup) to apply them.
 SQLC generation does not change the database.
 
 ## Generate Go code

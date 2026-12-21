@@ -15,7 +15,7 @@ exhausted attempts create an `OPEN` DLQ row. Both paths clear the old worker and
 lease, and stale handlers cannot complete after the state transition.
 
 Configure `DATABASE_*` and `WORKER_*` from
-[`internal/config/.env.example`](../../internal/config/.env.example). The
+[`.env.example`](../../.env.example). The
 development handler registered as `*` returns `{}` successfully for any event
 type. Replace it with event-specific handlers before using the worker to execute
 real jobs. Handler code must honor its context for cooperative cancellation and
@@ -25,3 +25,10 @@ checks; it defaults to `0s` and should stay disabled for normal execution.
 The lifecycle functions are in [main.go](main.go). PostgreSQL integration tests
 cover success, retry exhaustion, cancellation, lease recovery, and fencing when
 `TEST_DATABASE_URL` is set.
+
+## Database access
+
+The claim commits before the handler runs. Lookups, heartbeats and finalization
+each have their own database deadline.
+See [pool overrides](../../internal/config/README.md#per-service-overrides) and
+[timeout troubleshooting](../../internal/database/README.md#timeout-troubleshooting).

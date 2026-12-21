@@ -46,24 +46,8 @@ index for `SCHEDULED` runs, plus the outbox existence check, makes a retried
 occurrence idempotent. A failed savepoint does not undo other jobs in the
 batch. No scheduler state is stored on the job beyond `next_run_at`.
 
-### Scheduler configuration
-
-`cmd/schedular` loads its settings with `config.NewSchedulerConfig()`. Koanf
-applies defaults, then reads `SCHEDULER_*` environment overrides and validates
-the result. Scheduler settings are separate from the database config used by
-the API.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `SCHEDULER_INTERVAL` | `5s` | Delay between polling passes |
-| `SCHEDULER_BATCH_SIZE` | `100` | Maximum due job rows locked per pass |
-| `SCHEDULER_SHUTDOWN_GRACE` | `10s` | Shutdown deadline for the health HTTP server |
-| `SCHEDULER_HEALTH_ADDRESS` | `:8081` | Listen address for `/healthz` |
-
-Durations use Go duration syntax. The interval, batch size, and shutdown grace
-must be positive; the batch size must fit in a signed 32-bit integer. The health
-address cannot be blank. `internal/config/.env.example` lists these settings,
-but dotenv files are not loaded automatically.
+See [scheduler settings](../internal/config/README.md#scheduler-and-watcher)
+for batch size, polling interval and health checks.
 
 ## Job and trigger idempotency
 

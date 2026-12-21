@@ -29,7 +29,7 @@ VALUES($1,$2,NOW(),'MANUAL',$3,'hash','test.event','{}',30,$4,'RUNNING',$5,'cras
 func TestProcessBatchRetriesExpiredLeaseAndWritesDispatchAtomically(t *testing.T) {
 	db := testsupport.IsolatedPostgresDB(t, "watcher_test", nil)
 	_, runID := seedExpiredRun(t, db, 1, 3)
-	count, err := processBatch(context.Background(), db, 10)
+	count, err := processBatch(context.Background(), db, 10, 15*time.Second)
 	if err != nil || count != 1 {
 		t.Fatalf("processBatch() = (%d, %v), want (1, nil)", count, err)
 	}
@@ -51,7 +51,7 @@ func TestProcessBatchRetriesExpiredLeaseAndWritesDispatchAtomically(t *testing.T
 	if events != 1 || availableAt.Before(retryAt.Time.Add(-time.Millisecond)) || availableAt.After(retryAt.Time.Add(time.Millisecond)) {
 		t.Fatalf("retry dispatches=%d available_at=%s retry_at=%s", events, availableAt, retryAt.Time)
 	}
-	count, err = processBatch(context.Background(), db, 10)
+	count, err = processBatch(context.Background(), db, 10, 15*time.Second)
 	if err != nil || count != 0 {
 		t.Fatalf("second processBatch() = (%d, %v), want (0, nil)", count, err)
 	}
@@ -63,7 +63,7 @@ func TestProcessBatchRetriesExpiredLeaseAndWritesDispatchAtomically(t *testing.T
 func TestProcessBatchDeadLettersExpiredFinalAttempt(t *testing.T) {
 	db := testsupport.IsolatedPostgresDB(t, "watcher_test", nil)
 	_, runID := seedExpiredRun(t, db, 2, 2)
-	count, err := processBatch(context.Background(), db, 10)
+	count, err := processBatch(context.Background(), db, 10, 15*time.Second)
 	if err != nil || count != 1 {
 		t.Fatalf("processBatch() = (%d, %v), want (1, nil)", count, err)
 	}
@@ -99,7 +99,7 @@ func TestRecoverExpiredRunRechecksLeaseAndSerializesWatchers(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			count, err := processBatch(context.Background(), db, 10)
+			count, err := processBatch(context.Background(), db, 10, 15*time.Second)
 			mu.Lock()
 			defer mu.Unlock()
 			recoveredCount += count

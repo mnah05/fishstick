@@ -69,6 +69,9 @@ func main() {
 		ShutdownGrace: schedCfg.ShutdownGrace, HealthAddress: schedCfg.HealthAddress,
 	}, func(ctx context.Context, batchSize int) (int, error) {
 		// [4] Take one UTC timestamp for this batch and process jobs due by that time.
+		// The batch deadline bounds the whole transaction and any lock wait.
+		ctx, cancel := database.TxContext(ctx, cfg.DatabaseTxTimeout)
+		defer cancel()
 		return processDueJobs(ctx, db, batchSize, time.Now().UTC())
 	}, func(count int, err error) {
 		if err != nil && ctx.Err() == nil {

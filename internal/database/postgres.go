@@ -4,11 +4,39 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
+	"time"
 
 	"github.com/fishstick/internal/config"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
+
+// TxContext bounds transaction and request-scoped database work. A non-positive
+// timeout leaves ctx unchanged. When the deadline fires, database/sql rolls
+// back the open transaction and cancels in-flight statements.
+func TxContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+// applyServerTimeout sets a PostgreSQL session GUC unless the connection URL
+// already provides it, so a URL parameter can override the config default.
+func applyServerTimeout(params map[string]string, name string, timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	if _, ok := params[name]; ok {
+		return
+	}
+	ms := timeout.Milliseconds()
+	if ms == 0 {
+		ms = 1
+	}
+	params[name] = strconv.FormatInt(ms, 10)
+}
 
 // NewPostgres returns a shared connection pool after checking connectivity.
 // The caller owns the pool and must close it during application shutdown.
@@ -22,6 +50,14 @@ func NewPostgres(ctx context.Context, cfg *config.Config) (*sql.DB, error) {
 	}
 	// Apply the timeout to future connections as well as the initial ping.
 	pgConfig.ConnectTimeout = cfg.DatabaseConnectTimeout
+	// Bound statements, lock waits, and abandoned transactions on the server so
+	// a stuck query cannot hold a pool connection or row locks forever.
+	if pgConfig.RuntimeParams == nil {
+		pgConfig.RuntimeParams = map[string]string{}
+	}
+	applyServerTimeout(pgConfig.RuntimeParams, "statement_timeout", cfg.DatabaseStatementTimeout)
+	applyServerTimeout(pgConfig.RuntimeParams, "lock_timeout", cfg.DatabaseLockTimeout)
+	applyServerTimeout(pgConfig.RuntimeParams, "idle_in_transaction_session_timeout", cfg.DatabaseIdleTxTimeout)
 	db := stdlib.OpenDB(*pgConfig)
 
 	db.SetMaxOpenConns(cfg.DatabaseMaxOpenConns)

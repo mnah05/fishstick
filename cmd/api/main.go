@@ -81,7 +81,7 @@ func run() error {
 	}
 	slog.Info("PostgreSQL connected; sqlc health query succeeded")
 
-	router := api.NewRouter(db)
+	router := api.NewRouterWithTxTimeout(db, cfg.DatabaseTxTimeout)
 	var draining atomic.Bool
 	server := &http.Server{
 		Addr: listenAddress,

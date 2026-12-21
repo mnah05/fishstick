@@ -31,7 +31,7 @@ func TestProcessRunSuccessAndRetryExhaustion(t *testing.T) {
 	t.Run("success stores result and fencing fields", func(t *testing.T) {
 		db := testsupport.IsolatedPostgresDB(t, "worker_test", nil)
 		_, runID := seedRun(t, db, 2)
-		err := processRun(context.Background(), db, runID, "worker-a", time.Second, time.Hour, time.Second, func(context.Context, sqlc.JobRun) ([]byte, error) { return []byte(`{"ok":true}`), nil })
+		err := processRun(context.Background(), db, runID, "worker-a", time.Second, time.Hour, time.Second, 15*time.Second, func(context.Context, sqlc.JobRun) ([]byte, error) { return []byte(`{"ok":true}`), nil })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +50,7 @@ func TestProcessRunSuccessAndRetryExhaustion(t *testing.T) {
 		db := testsupport.IsolatedPostgresDB(t, "worker_test", nil)
 		_, runID := seedRun(t, db, 2)
 		fail := func(context.Context, sqlc.JobRun) ([]byte, error) { return nil, errors.New("planned failure") }
-		if err := processRun(context.Background(), db, runID, "worker-a", time.Second, time.Hour, time.Second, fail); err != nil {
+		if err := processRun(context.Background(), db, runID, "worker-a", time.Second, time.Hour, time.Second, 15*time.Second, fail); err != nil {
 			t.Fatal(err)
 		}
 		var retryEvents int
@@ -63,7 +63,7 @@ func TestProcessRunSuccessAndRetryExhaustion(t *testing.T) {
 		if _, err := db.Exec(`UPDATE job_runs SET retry_at=NOW()-interval '1 second' WHERE id=$1`, runID); err != nil {
 			t.Fatal(err)
 		}
-		if err := processRun(context.Background(), db, runID, "worker-a", time.Second, time.Hour, time.Second, fail); err != nil {
+		if err := processRun(context.Background(), db, runID, "worker-a", time.Second, time.Hour, time.Second, 15*time.Second, fail); err != nil {
 			t.Fatal(err)
 		}
 		var status, resolution string
@@ -83,7 +83,7 @@ func TestProcessRunCancellationAndExpiredLeaseFencing(t *testing.T) {
 		_, runID := seedRun(t, db, 2)
 		done := make(chan error, 1)
 		go func() {
-			done <- processRun(context.Background(), db, runID, "worker-a", time.Second, 5*time.Millisecond, time.Second, func(ctx context.Context, _ sqlc.JobRun) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() })
+			done <- processRun(context.Background(), db, runID, "worker-a", time.Second, 5*time.Millisecond, time.Second, 15*time.Second, func(ctx context.Context, _ sqlc.JobRun) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() })
 		}()
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
@@ -122,7 +122,7 @@ func TestProcessRunCancellationAndExpiredLeaseFencing(t *testing.T) {
 		release := make(chan struct{})
 		done := make(chan error, 1)
 		go func() {
-			done <- processRun(context.Background(), db, runID, "worker-old", 40*time.Millisecond, time.Second, time.Second, func(context.Context, sqlc.JobRun) ([]byte, error) { <-release; return []byte(`{}`), nil })
+			done <- processRun(context.Background(), db, runID, "worker-old", 40*time.Millisecond, time.Second, time.Second, 15*time.Second, func(context.Context, sqlc.JobRun) ([]byte, error) { <-release; return []byte(`{}`), nil })
 		}()
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
@@ -136,7 +136,7 @@ func TestProcessRunCancellationAndExpiredLeaseFencing(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		time.Sleep(60 * time.Millisecond)
-		newClaim, err := claimRun(context.Background(), db, runID, "worker-new", time.Second)
+		newClaim, err := claimRun(context.Background(), db, runID, "worker-new", time.Second, 15*time.Second)
 		if err != nil {
 			t.Fatalf("reclaim expired lease: %v", err)
 		}
@@ -164,16 +164,16 @@ func TestProcessRunCancellationAndExpiredLeaseFencing(t *testing.T) {
 func TestExpiredFinalAttemptCreatesDeadLetterOnce(t *testing.T) {
 	db := testsupport.IsolatedPostgresDB(t, "worker_test", nil)
 	_, runID := seedRun(t, db, 1)
-	if _, err := claimRun(context.Background(), db, runID, "worker-crashed", time.Second); err != nil {
+	if _, err := claimRun(context.Background(), db, runID, "worker-crashed", time.Second, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE job_runs SET lease_expires_at=NOW()-interval '1 second' WHERE id=$1`, runID); err != nil {
 		t.Fatal(err)
 	}
-	if err := failExpiredRun(context.Background(), db, runID); err != nil {
+	if err := failExpiredRun(context.Background(), db, runID, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if err := failExpiredRun(context.Background(), db, runID); err != nil {
+	if err := failExpiredRun(context.Background(), db, runID, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	var status, resolution string
@@ -189,11 +189,11 @@ func TestExpiredFinalAttemptCreatesDeadLetterOnce(t *testing.T) {
 func TestRedeliveredMessageWaitsForLeaseThenReclaims(t *testing.T) {
 	db := testsupport.IsolatedPostgresDB(t, "worker_test", nil)
 	_, runID := seedRun(t, db, 3)
-	if _, err := claimRun(context.Background(), db, runID, "worker-crashed", 80*time.Millisecond); err != nil {
+	if _, err := claimRun(context.Background(), db, runID, "worker-crashed", 80*time.Millisecond, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	err := processRun(context.Background(), db, runID, "worker-recovery", time.Second, time.Hour, time.Second, func(context.Context, sqlc.JobRun) ([]byte, error) { return []byte(`{}`), nil })
+	err := processRun(context.Background(), db, runID, "worker-recovery", time.Second, time.Hour, time.Second, 15*time.Second, func(context.Context, sqlc.JobRun) ([]byte, error) { return []byte(`{}`), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,13 +214,13 @@ func TestRedeliveredMessageWaitsForLeaseThenReclaims(t *testing.T) {
 func TestExpiredCancellationRecovery(t *testing.T) {
 	db := testsupport.IsolatedPostgresDB(t, "worker_test", nil)
 	_, runID := seedRun(t, db, 2)
-	if _, err := claimRun(context.Background(), db, runID, "worker-crashed", time.Second); err != nil {
+	if _, err := claimRun(context.Background(), db, runID, "worker-crashed", time.Second, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`UPDATE job_runs SET status='CANCEL_REQUESTED',cancel_requested_at=NOW(),lease_expires_at=NOW()-interval '1 second' WHERE id=$1`, runID); err != nil {
 		t.Fatal(err)
 	}
-	if err := completeExpiredCancellation(context.Background(), db, runID); err != nil {
+	if err := completeExpiredCancellation(context.Background(), db, runID, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	var status string

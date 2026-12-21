@@ -25,6 +25,10 @@ settings in `DATABASE_URL`.
 | `DATABASE_CONN_MAX_LIFETIME` | `30m` | Maximum connection lifetime; `0s` disables expiry |
 | `DATABASE_CONN_MAX_IDLE_TIME` | `5m` | Maximum idle connection age; `0s` disables idle expiry |
 | `DATABASE_CONNECT_TIMEOUT` | `5s` | Connection timeout; must be positive |
+| `DATABASE_STATEMENT_TIMEOUT` | `10s` | `statement_timeout` per connection; `0s` disables the limit |
+| `DATABASE_LOCK_TIMEOUT` | `5s` | `lock_timeout` per connection; `0s` disables the limit |
+| `DATABASE_IDLE_TX_TIMEOUT` | `30s` | `idle_in_transaction_session_timeout` per connection; `0s` disables the limit |
+| `DATABASE_TX_TIMEOUT` | `15s` | Client-side deadline for an API request or database transaction; `0s` disables the deadline |
 | `SCHEDULER_INTERVAL` | `5s` | Time between polls for jobs whose `next_run_at` has arrived |
 | `SCHEDULER_BATCH_SIZE` | `100` | Maximum due jobs selected in one polling transaction |
 | `SCHEDULER_SHUTDOWN_GRACE` | `10s` | Maximum time allowed for the health endpoint to shut down |
@@ -39,3 +43,10 @@ settings and idle limits above a nonzero open limit are rejected. An explicitly
 empty numeric or duration environment value is invalid; unset the variable to
 use its default. Scheduler and watcher durations and batch sizes must be
 positive, and explicitly empty process values are rejected too.
+
+The server-side timeouts are applied as connection startup parameters, so they
+bound every statement, lock wait, and transaction left idle. A timeout supplied
+directly in `DATABASE_URL` (for example `?statement_timeout=2000`) takes
+precedence over the matching `DATABASE_*` default. Migrations may legitimately
+run longer than the request defaults; override the timeout variables for the
+migration process when needed. Setting any timeout to `0s` disables that limit.

@@ -54,7 +54,9 @@ func settleDelivery(logger *slog.Logger, delivery amqp091.Delivery, acknowledge,
 	}
 }
 
-func claimRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID string, lease time.Duration) (sqlc.JobRun, error) {
+func claimRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID string, lease, txTimeout time.Duration) (sqlc.JobRun, error) {
+	ctx, cancel := database.TxContext(ctx, txTimeout)
+	defer cancel()
 	// [1] Lock the job before the run, matching API job-update serialization.
 	// The SQL claim increments fencing_token so a reclaimed lease rejects old workers.
 	tx, q, err := database.BeginQueries(ctx, db, nil)
@@ -76,12 +78,13 @@ func claimRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID string,
 	return claimed, nil
 }
 
-func processRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID string, lease, heartbeat, shutdownGrace time.Duration, handler Handler) error {
+func processRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID string, lease, heartbeat, shutdownGrace, txTimeout time.Duration, handler Handler) error {
+	queries := sqlc.New(db)
 	// [2] Redelivered messages wait for the current lease, then either reclaim
 	// the run with a new fencing token or recover an expired terminal path.
 	var run sqlc.JobRun
 	for {
-		claimed, err := claimRun(ctx, db, runID, workerID, lease)
+		claimed, err := claimRun(ctx, db, runID, workerID, lease, txTimeout)
 		if err == nil {
 			run = claimed
 			break
@@ -89,7 +92,9 @@ func processRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID strin
 		if !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("claim run: %w", err)
 		}
-		current, readErr := sqlc.New(db).GetJobRunByID(ctx, runID)
+		readCtx, cancelRead := database.TxContext(ctx, txTimeout)
+		current, readErr := queries.GetJobRunByID(readCtx, runID)
+		cancelRead()
 		if errors.Is(readErr, sql.ErrNoRows) {
 			return nil
 		}
@@ -97,13 +102,13 @@ func processRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID strin
 			return fmt.Errorf("read unclaimed run: %w", readErr)
 		}
 		if current.Status == runstatus.CancelRequested && (!current.LeaseExpiresAt.Valid || !current.LeaseExpiresAt.Time.After(time.Now())) {
-			if err := completeExpiredCancellation(ctx, db, runID); err != nil {
+			if err := completeExpiredCancellation(ctx, db, runID, txTimeout); err != nil {
 				return err
 			}
 			return nil
 		}
 		if current.Status == runstatus.Running && (!current.LeaseExpiresAt.Valid || !current.LeaseExpiresAt.Time.After(time.Now())) {
-			if err := failExpiredRun(ctx, db, runID); err != nil {
+			if err := failExpiredRun(ctx, db, runID, txTimeout); err != nil {
 				return err
 			}
 			continue
@@ -151,21 +156,24 @@ func processRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID strin
 			defer shutdownTimer.Stop()
 			select {
 			case result := <-resultCh:
-				return finishRun(context.Background(), db, run, workerID, result.data, result.err)
+				return finishRun(context.Background(), db, run, workerID, result.data, result.err, txTimeout)
 			case <-shutdownTimer.C:
 				return ctx.Err()
 			}
 		case <-ticker.C:
 			// [3] Renew only while this worker still owns the fencing token; observe cancellation on each tick.
-			q := sqlc.New(db)
-			n, err := q.HeartbeatRun(ctx, sqlc.HeartbeatRunParams{ID: run.ID, WorkerID: sql.NullString{String: workerID, Valid: true}, FencingToken: run.FencingToken, LeaseExpiresAt: sql.NullTime{Time: time.Now().Add(lease).UTC(), Valid: true}})
+			hbCtx, cancelHeartbeat := database.TxContext(ctx, txTimeout)
+			n, err := queries.HeartbeatRun(hbCtx, sqlc.HeartbeatRunParams{ID: run.ID, WorkerID: sql.NullString{String: workerID, Valid: true}, FencingToken: run.FencingToken, LeaseExpiresAt: sql.NullTime{Time: time.Now().Add(lease).UTC(), Valid: true}})
 			if err != nil {
+				cancelHeartbeat()
 				return fmt.Errorf("heartbeat run: %w", err)
 			}
 			if n == 0 {
+				cancelHeartbeat()
 				return errors.New("heartbeat rejected by fencing guard")
 			}
-			current, err := q.GetJobRunByIDForUpdate(ctx, run.ID)
+			current, err := queries.GetJobRunByID(hbCtx, run.ID)
+			cancelHeartbeat()
 			if err != nil {
 				return fmt.Errorf("read run after heartbeat: %w", err)
 			}
@@ -173,19 +181,27 @@ func processRun(ctx context.Context, db *sql.DB, runID uuid.UUID, workerID strin
 				cancel()
 			}
 		case result := <-resultCh:
-			return finishRun(ctx, db, run, workerID, result.data, result.err)
+			return finishRun(ctx, db, run, workerID, result.data, result.err, txTimeout)
 		}
 	}
 }
 
-func finishRun(ctx context.Context, db *sql.DB, run sqlc.JobRun, workerID string, result []byte, handlerErr error) error {
-	// [4] Conditional terminal writes prevent stale handlers from winning completion races.
-	q := sqlc.New(db)
-	owner := sql.NullString{String: workerID, Valid: true}
-	current, err := q.GetJobRunByIDForUpdate(ctx, run.ID)
+func finishRun(ctx context.Context, db *sql.DB, run sqlc.JobRun, workerID string, result []byte, handlerErr error, txTimeout time.Duration) error {
+	// [4] Read and write terminal state in one transaction, locking the job
+	// before the run like claims and API updates. Conditional terminal writes
+	// prevent stale handlers from winning completion races.
+	ctx, cancel := database.TxContext(ctx, txTimeout)
+	defer cancel()
+	tx, q, err := database.BeginQueries(ctx, db, nil)
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	current, err := database.LockJobRunForUpdate(ctx, q, run.ID)
+	if err != nil {
+		return err
+	}
+	owner := sql.NullString{String: workerID, Valid: true}
 	if current.Status == runstatus.CancelRequested {
 		n, err := q.CompleteRunCancelled(ctx, sqlc.CompleteRunCancelledParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken})
 		if err != nil {
@@ -194,7 +210,7 @@ func finishRun(ctx context.Context, db *sql.DB, run sqlc.JobRun, workerID string
 		if n == 0 {
 			return errors.New("cancel completion rejected by fencing guard")
 		}
-		return nil
+		return tx.Commit()
 	}
 	if handlerErr == nil {
 		n, err := q.CompleteRunSucceeded(ctx, sqlc.CompleteRunSucceededParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken, Result: sql.Null[[]byte]{V: result, Valid: len(result) > 0}})
@@ -209,37 +225,29 @@ func finishRun(ctx context.Context, db *sql.DB, run sqlc.JobRun, workerID string
 			if n == 0 {
 				return errors.New("success completion rejected by fencing guard")
 			}
-			return nil
 		}
-		return nil
+		return tx.Commit()
 	}
-	tx, qtx, err := database.BeginQueries(ctx, db, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	// [5] Retry scheduling or permanent failure plus its DLQ row commit together.
 	message := sql.NullString{String: handlerErr.Error(), Valid: true}
-	n, err := qtx.ScheduleRunRetry(ctx, sqlc.ScheduleRunRetryParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken, LastError: message})
+	n, err := q.ScheduleRunRetry(ctx, sqlc.ScheduleRunRetryParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken, LastError: message})
 	if err != nil {
 		return err
 	}
 	if n == 0 {
-		n, err = qtx.FailRunPermanent(ctx, sqlc.FailRunPermanentParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken, LastError: message})
+		n, err = q.FailRunPermanent(ctx, sqlc.FailRunPermanentParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken, LastError: message})
 		if err != nil {
 			return err
 		}
 		if n == 0 {
-			n, err = qtx.CompleteRunCancelled(ctx, sqlc.CompleteRunCancelledParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken})
+			n, err = q.CompleteRunCancelled(ctx, sqlc.CompleteRunCancelledParams{ID: run.ID, WorkerID: owner, FencingToken: run.FencingToken})
 			if err != nil {
 				return err
 			}
 			if n == 0 {
 				return errors.New("failure completion rejected by fencing guard")
 			}
-			return tx.Commit()
-		}
-		if err = qtx.InsertDeadLetter(ctx, run.ID); err != nil {
+		} else if err = q.InsertDeadLetter(ctx, run.ID); err != nil {
 			return err
 		}
 	} else {
@@ -251,14 +259,16 @@ func finishRun(ctx context.Context, db *sql.DB, run sqlc.JobRun, workerID string
 		if err != nil {
 			return fmt.Errorf("encode retry dispatch: %w", err)
 		}
-		if err = qtx.InsertRetryDispatch(ctx, sqlc.InsertRetryDispatchParams{ID: retryEventID, RunID: run.ID, Message: dispatchBody}); err != nil {
+		if err = q.InsertRetryDispatch(ctx, sqlc.InsertRetryDispatchParams{ID: retryEventID, RunID: run.ID, Message: dispatchBody}); err != nil {
 			return fmt.Errorf("enqueue retry dispatch: %w", err)
 		}
 	}
 	return tx.Commit()
 }
 
-func failExpiredRun(ctx context.Context, db *sql.DB, runID uuid.UUID) error {
+func failExpiredRun(ctx context.Context, db *sql.DB, runID uuid.UUID, txTimeout time.Duration) error {
+	ctx, cancel := database.TxContext(ctx, txTimeout)
+	defer cancel()
 	// [6] A crashed worker on its final try has no handler left to report failure.
 	// The lease guard and DLQ insert run in one transaction when its message returns.
 	tx, q, err := database.BeginQueries(ctx, db, nil)
@@ -279,7 +289,9 @@ func failExpiredRun(ctx context.Context, db *sql.DB, runID uuid.UUID) error {
 	return tx.Commit()
 }
 
-func completeExpiredCancellation(ctx context.Context, db *sql.DB, runID uuid.UUID) error {
+func completeExpiredCancellation(ctx context.Context, db *sql.DB, runID uuid.UUID, txTimeout time.Duration) error {
+	ctx, cancel := database.TxContext(ctx, txTimeout)
+	defer cancel()
 	tx, q, err := database.BeginQueries(ctx, db, nil)
 	if err != nil {
 		return err
@@ -345,6 +357,7 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("worker started", "queue", queue.Name, "worker_id", workerID)
+	queries := sqlc.New(db)
 	// [8] Ack only after the database transition succeeds; requeue transient failures.
 	for {
 		select {
@@ -361,7 +374,7 @@ func main() {
 				settleDelivery(logger, delivery, false, false)
 				continue
 			}
-			run, err := sqlc.New(db).GetJobRunByID(ctx, runID)
+			run, err := queries.GetJobRunByID(ctx, runID)
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					settleDelivery(logger, delivery, true, false)
@@ -374,7 +387,7 @@ func main() {
 			if handler == nil {
 				handler = handlers["*"]
 			}
-			if err := processRun(ctx, db, runID, workerID, cfg.LeaseDuration, cfg.HeartbeatInterval, cfg.ShutdownGrace, handler); err != nil {
+			if err := processRun(ctx, db, runID, workerID, cfg.LeaseDuration, cfg.HeartbeatInterval, cfg.ShutdownGrace, dbCfg.DatabaseTxTimeout, handler); err != nil {
 				logger.Error("run processing failed", "run_id", runID, "error", err)
 				settleDelivery(logger, delivery, false, true)
 			} else {

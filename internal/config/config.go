@@ -18,6 +18,13 @@ type Config struct {
 	DatabaseConnMaxLifetime time.Duration `koanf:"database_conn_max_lifetime"`
 	DatabaseConnMaxIdleTime time.Duration `koanf:"database_conn_max_idle_time"`
 	DatabaseConnectTimeout  time.Duration `koanf:"database_connect_timeout"`
+	// Server-side GUCs applied to every new connection. Zero disables the limit.
+	DatabaseStatementTimeout time.Duration `koanf:"database_statement_timeout"`
+	DatabaseLockTimeout      time.Duration `koanf:"database_lock_timeout"`
+	DatabaseIdleTxTimeout    time.Duration `koanf:"database_idle_tx_timeout"`
+	// Client-side deadline for a transaction or request-scoped database unit of
+	// work. Zero disables the deadline.
+	DatabaseTxTimeout time.Duration `koanf:"database_tx_timeout"`
 }
 
 // PollingConfig contains the settings shared by database polling processes.
@@ -131,6 +138,10 @@ var defaultValues = map[string]any{
 	"database_conn_max_lifetime":  "30m",
 	"database_conn_max_idle_time": "5m",
 	"database_connect_timeout":    "5s",
+	"database_statement_timeout":  "10s",
+	"database_lock_timeout":       "5s",
+	"database_idle_tx_timeout":    "30s",
+	"database_tx_timeout":         "15s",
 }
 
 func pollingDefaults(healthAddress string) map[string]any {
@@ -239,6 +250,18 @@ func (c *Config) Validate() error {
 	}
 	if c.DatabaseConnectTimeout <= 0 {
 		return fmt.Errorf("DATABASE_CONNECT_TIMEOUT must be positive")
+	}
+	if c.DatabaseStatementTimeout < 0 {
+		return fmt.Errorf("DATABASE_STATEMENT_TIMEOUT must not be negative")
+	}
+	if c.DatabaseLockTimeout < 0 {
+		return fmt.Errorf("DATABASE_LOCK_TIMEOUT must not be negative")
+	}
+	if c.DatabaseIdleTxTimeout < 0 {
+		return fmt.Errorf("DATABASE_IDLE_TX_TIMEOUT must not be negative")
+	}
+	if c.DatabaseTxTimeout < 0 {
+		return fmt.Errorf("DATABASE_TX_TIMEOUT must not be negative")
 	}
 	return nil
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/fishstick/internal/config"
 	"github.com/fishstick/internal/database"
@@ -78,7 +79,7 @@ func recoverExpiredRun(ctx context.Context, db *sql.DB, runID uuid.UUID) (bool, 
 	return true, nil
 }
 
-func processBatch(ctx context.Context, db *sql.DB, batchSize int) (int, error) {
+func processBatch(ctx context.Context, db *sql.DB, batchSize int, txTimeout time.Duration) (int, error) {
 	// [5] Find a bounded batch of running runs whose leases have expired.
 	ids, err := sqlc.New(db).ListExpiredRunningRunIDs(ctx, int32(batchSize))
 	if err != nil {
@@ -88,7 +89,11 @@ func processBatch(ctx context.Context, db *sql.DB, batchSize int) (int, error) {
 	var failures error
 	for _, id := range ids {
 		// [6] Recover each run independently so one failure does not block the rest.
-		ok, err := recoverExpiredRun(ctx, db, id)
+		// Each recovery transaction gets its own deadline so one slow row cannot
+		// hold locks for the whole batch.
+		runCtx, cancel := database.TxContext(ctx, txTimeout)
+		ok, err := recoverExpiredRun(runCtx, db, id)
+		cancel()
 		if err != nil {
 			failures = errors.Join(failures, fmt.Errorf("recover run %s: %w", id, err))
 			continue
@@ -129,7 +134,7 @@ func main() {
 		ShutdownGrace: cfg.ShutdownGrace, HealthAddress: cfg.HealthAddress,
 	}, func(ctx context.Context, batchSize int) (int, error) {
 		// [4] Each poll runs a bounded batch of expired-lease recovery work.
-		return processBatch(ctx, db, batchSize)
+		return processBatch(ctx, db, batchSize, dbCfg.DatabaseTxTimeout)
 	}, func(count int, err error) {
 		if err != nil && ctx.Err() == nil {
 			logger.Error("lease watcher poll failed", "error", err)

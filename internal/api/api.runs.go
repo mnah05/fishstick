@@ -89,15 +89,15 @@ func (s *server) triggerJob(c echo.Context) error {
 
 	runID, err := uuid.NewV7()
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate run ID", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate run ID", nil)
 	}
 	outboxID, err := uuid.NewV7()
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate outbox ID", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate outbox ID", nil)
 	}
 	message, err := messaging.EncodeDispatch(runID)
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
 	}
 	// The insert takes a shared snapshot of the job, so triggers for the same
 	// job do not serialize, and the unique index arbitrates concurrent retries
@@ -123,7 +123,7 @@ func (s *server) triggerJob(c echo.Context) error {
 			return c.JSON(http.StatusAccepted, runToResponse(existing))
 		}
 		if !errors.Is(lookupErr, sql.ErrNoRows) {
-			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to lookup idempotency key", nil)
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to lookup idempotency key", nil)
 		}
 		if err := tx.Rollback(); err != nil {
 			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
@@ -131,7 +131,7 @@ func (s *server) triggerJob(c echo.Context) error {
 		return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
 	}
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run and dispatch event", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run and dispatch event", nil)
 	}
 	if err := tx.Commit(); err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to commit triggered run", nil)
@@ -266,10 +266,10 @@ func (s *server) cancelRun(c echo.Context) error {
 
 	run, err := qtx.GetJobRunByIDForUpdate(ctx, runID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "run not found", nil)
+		return rollbackAPIError(tx, c, http.StatusNotFound, "NOT_FOUND", "run not found", nil)
 	}
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load run", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load run", nil)
 	}
 
 	switch cancelDispositionFor(run.Status) {
@@ -279,7 +279,7 @@ func (s *server) cancelRun(c echo.Context) error {
 		}
 		return c.JSON(http.StatusOK, runToResponse(run))
 	case cancelTerminal:
-		return writeAPIError(c, http.StatusConflict, "RUN_ALREADY_TERMINAL", "run is already in a terminal state", map[string]any{
+		return rollbackAPIError(tx, c, http.StatusConflict, "RUN_ALREADY_TERMINAL", "run is already in a terminal state", map[string]any{
 			"status": run.Status,
 		})
 	case cancelCooperatively:
@@ -287,7 +287,7 @@ func (s *server) cancelRun(c echo.Context) error {
 			ID: runID, CancelRequestedAt: reqTime, CancelReason: reason,
 		})
 		if err != nil {
-			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to request cancellation", nil)
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to request cancellation", nil)
 		}
 		if err := tx.Commit(); err != nil {
 			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to commit cancellation request", nil)
@@ -298,14 +298,14 @@ func (s *server) cancelRun(c echo.Context) error {
 			ID: runID, CancelRequestedAt: reqTime, CancelReason: reason,
 		})
 		if err != nil {
-			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to cancel run", nil)
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to cancel run", nil)
 		}
 		if err := tx.Commit(); err != nil {
 			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to cancel run", nil)
 		}
 		return c.JSON(http.StatusOK, runToResponse(updated))
 	default:
-		return writeAPIError(c, http.StatusConflict, "RUN_NOT_CANCELLABLE", "run cannot be cancelled in its current state", map[string]any{
+		return rollbackAPIError(tx, c, http.StatusConflict, "RUN_NOT_CANCELLABLE", "run cannot be cancelled in its current state", map[string]any{
 			"status": run.Status,
 		})
 	}

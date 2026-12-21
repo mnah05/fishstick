@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 
@@ -26,4 +27,11 @@ func writeValidationError(c echo.Context, err error) error {
 		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "invalid request fields", map[string]any{"fields": fields})
 	}
 	return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "internal server error", nil)
+}
+
+// Release row locks before Echo writes to a potentially slow client.
+// Deferred rollback still covers unexpected exits.
+func rollbackAPIError(tx *sql.Tx, c echo.Context, status int, code, message string, details any) error {
+	_ = tx.Rollback()
+	return writeAPIError(c, status, code, message, details)
 }

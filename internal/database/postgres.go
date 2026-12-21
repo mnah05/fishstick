@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
 	"github.com/fishstick/internal/config"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -38,6 +40,19 @@ func applyServerTimeout(params map[string]string, name string, timeout time.Dura
 	params[name] = strconv.FormatInt(ms, 10)
 }
 
+// Preserve pgx's fatal-error handling and omit server details that can contain SQL.
+func logLockErrors(logger *slog.Logger, next pgconn.PgErrorHandler) pgconn.PgErrorHandler {
+	return func(conn *pgconn.PgConn, err *pgconn.PgError) bool {
+		switch err.Code {
+		case "55P03": // lock_timeout and NOWAIT share this SQLSTATE.
+			logger.Warn("PostgreSQL lock unavailable", "sqlstate", err.Code, "backend_pid", conn.PID())
+		case "40P01":
+			logger.Error("PostgreSQL deadlock detected", "sqlstate", err.Code, "backend_pid", conn.PID())
+		}
+		return next(conn, err)
+	}
+}
+
 // NewPostgres returns a shared connection pool after checking connectivity.
 // The caller owns the pool and must close it during application shutdown.
 func NewPostgres(ctx context.Context, cfg *config.Config) (*sql.DB, error) {
@@ -58,6 +73,7 @@ func NewPostgres(ctx context.Context, cfg *config.Config) (*sql.DB, error) {
 	applyServerTimeout(pgConfig.RuntimeParams, "statement_timeout", cfg.DatabaseStatementTimeout)
 	applyServerTimeout(pgConfig.RuntimeParams, "lock_timeout", cfg.DatabaseLockTimeout)
 	applyServerTimeout(pgConfig.RuntimeParams, "idle_in_transaction_session_timeout", cfg.DatabaseIdleTxTimeout)
+	pgConfig.OnPgError = logLockErrors(slog.Default(), pgConfig.OnPgError)
 	db := stdlib.OpenDB(*pgConfig)
 
 	db.SetMaxOpenConns(cfg.DatabaseMaxOpenConns)

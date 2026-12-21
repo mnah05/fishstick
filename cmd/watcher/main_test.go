@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -115,5 +116,21 @@ func TestRecoverExpiredRunRechecksLeaseAndSerializesWatchers(t *testing.T) {
 	var events int
 	if err := db.QueryRow(`SELECT count(*) FROM outbox_events WHERE run_id=$1 AND event_kind='JOB_DISPATCH'`, runID).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("retry dispatches=%d err=%v, want one and nil", events, err)
+	}
+}
+
+func TestBatchPoolWaitDeadline(t *testing.T) {
+	db := testsupport.IsolatedPostgresDB(t, "watcher_deadline", nil)
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = processBatch(ctx, db, 10, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("expected operation deadline, got %v (parent %v)", err, ctx.Err())
 	}
 }

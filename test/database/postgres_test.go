@@ -10,6 +10,7 @@ import (
 	"github.com/fishstick/internal/database"
 	"github.com/fishstick/internal/database/sqlc"
 	"github.com/fishstick/internal/testsupport"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestNewPostgresRejectsMissingConfig(t *testing.T) {
@@ -85,5 +86,42 @@ func TestNewPostgresHonorsCanceledContext(t *testing.T) {
 	db, err := database.NewPostgres(ctx, cfg)
 	if !errors.Is(err, context.Canceled) || db != nil {
 		t.Fatalf("expected canceled error and no pool, got pool %v, error %v", db, err)
+	}
+}
+
+func TestPostgresLockTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := database.NewPostgres(ctx, &config.Config{
+		DatabaseURL: testsupport.DatabaseURL(t), DatabaseConnectTimeout: 3 * time.Second,
+		DatabaseMaxOpenConns: 2, DatabaseMaxIdleConns: 2, DatabaseLockTimeout: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	holder, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	var key int64
+	if err := holder.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	const lock = "SELECT pg_advisory_xact_lock($1)"
+	if _, err := holder.ExecContext(ctx, lock, key); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, lock, key)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("expected lock timeout, got %v", err)
+	}
+	if err := holder.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, lock, key); err != nil {
+		t.Fatalf("lock after rollback: %v", err)
 	}
 }

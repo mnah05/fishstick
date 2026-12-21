@@ -330,7 +330,12 @@ func TestCancelRunPostgresIntegration(t *testing.T) {
 
 	// Terminal → 409
 	doneID := insertTestRun(t, db, jobID, "SUCCEEDED")
-	rec4 := jobRequest(router, "POST", "/v1/cancel_run/"+doneID.String(), "")
+	rec4 := httptest.NewRecorder()
+	router.ServeHTTP(checkResponse{rec4, func() {
+		if db.Stats().InUse != 0 {
+			t.Error("terminal run transaction still open during response")
+		}
+	}}, httptest.NewRequest(http.MethodPost, "/v1/cancel_run/"+doneID.String(), nil))
 	if rec4.Code != http.StatusConflict || !strings.Contains(rec4.Body.String(), "RUN_ALREADY_TERMINAL") {
 		t.Fatalf("terminal cancel: %d %s", rec4.Code, rec4.Body.String())
 	}

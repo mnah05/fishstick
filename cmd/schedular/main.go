@@ -40,7 +40,7 @@ func main() {
 	// [1] Load database and scheduler settings, then open the PostgreSQL pool.
 	// slog's JSON handler keeps process logs machine-readable for log collectors.
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	cfg, err := config.NewConfig()
+	cfg, err := config.NewServiceConfig("scheduler")
 	if err != nil {
 		logger.Error("load configuration", "error", err)
 		os.Exit(1)

@@ -198,35 +198,35 @@ func (s *server) updateJob(c echo.Context) error {
 	existing, err := qtx.GetJobForUpdate(ctx, jobID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
+			return rollbackAPIError(tx, c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
 		}
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load job", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load job", nil)
 	}
 
 	busy, err := qtx.JobHasBusyRun(ctx, jobID)
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to check active runs", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to check active runs", nil)
 	}
 	if busy {
-		return writeAPIError(c, http.StatusConflict, "JOB_BUSY", "job has a running execution", nil)
+		return rollbackAPIError(tx, c, http.StatusConflict, "JOB_BUSY", "job has a running execution", nil)
 	}
 
 	merged, err := MergeJobUpdate(existing, req)
 	if err != nil {
-		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		return rollbackAPIError(tx, c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 	}
 	merged.NextRunAt, err = ScheduleFromJob(merged).NextRun(time.Now().UTC())
 	if err != nil {
-		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		return rollbackAPIError(tx, c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 	}
 
 	if err := qtx.UpdateJob(ctx, jobToUpdateParams(merged)); err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update job", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update job", nil)
 	}
 
 	updated, err := qtx.GetJob(ctx, jobID)
 	if err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load updated job", nil)
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to load updated job", nil)
 	}
 	if err := tx.Commit(); err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to commit updated job", nil)

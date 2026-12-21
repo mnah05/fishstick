@@ -216,6 +216,36 @@ func validatePollConfig(prefix string, interval time.Duration, batchSize int, sh
 	return nil
 }
 
+// NewServiceConfig applies process-specific pool limits over shared defaults.
+func NewServiceConfig(service string) (*Config, error) {
+	switch service {
+	case "api", "scheduler", "watcher", "relay", "worker":
+	default:
+		return nil, fmt.Errorf("unknown database service %q", service)
+	}
+	cfg, err := NewConfig()
+	if err != nil {
+		return nil, err
+	}
+	prefix := strings.ToUpper(service) + "_DATABASE_"
+	var limits struct {
+		Open int `koanf:"max_open_conns"`
+		Idle int `koanf:"max_idle_conns"`
+	}
+	defaults := map[string]any{
+		"max_open_conns": cfg.DatabaseMaxOpenConns,
+		"max_idle_conns": cfg.DatabaseMaxIdleConns,
+	}
+	if err := loadProcessConfig(prefix, defaults, &limits); err != nil {
+		return nil, err
+	}
+	cfg.DatabaseMaxOpenConns, cfg.DatabaseMaxIdleConns = limits.Open, limits.Idle
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("%s pool: %w", service, err)
+	}
+	return cfg, nil
+}
+
 // NewConfig loads defaults followed by DATABASE_* environment overrides.
 func NewConfig() (*Config, error) {
 	cfg := &Config{}

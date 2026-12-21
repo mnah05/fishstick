@@ -308,17 +308,22 @@ func completeExpiredCancellation(ctx context.Context, db *sql.DB, runID uuid.UUI
 }
 
 func main() {
-	// [7] Connect to Postgres and RabbitMQ before accepting dispatches.
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	dbCfg, err := config.NewConfig()
-	if err != nil {
-		logger.Error("load database config", "error", err)
+	if err := run(logger); err != nil {
+		logger.Error("worker startup failed", "error", err)
 		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	// [7] Connect to Postgres and RabbitMQ before accepting dispatches.
+	dbCfg, err := config.NewServiceConfig("worker")
+	if err != nil {
+		return fmt.Errorf("load database config: %w", err)
 	}
 	cfg, err := config.NewWorkerConfig()
 	if err != nil {
-		logger.Error("load worker config", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("load worker config: %w", err)
 	}
 	workerID := instanceid.New(cfg.WorkerID)
 	handlers["*"] = developmentHandler(cfg.StubDelay)
@@ -326,35 +331,29 @@ func main() {
 	defer stop()
 	db, err := database.NewPostgres(ctx, dbCfg)
 	if err != nil {
-		logger.Error("connect database", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("connect database: %w", err)
 	}
 	defer db.Close()
 	conn, err := amqp091.Dial(cfg.RabbitURL)
 	if err != nil {
-		logger.Error("connect RabbitMQ", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("connect RabbitMQ: %w", err)
 	}
 	defer conn.Close()
 	ch, err := conn.Channel()
 	if err != nil {
-		logger.Error("open RabbitMQ channel", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open RabbitMQ channel: %w", err)
 	}
 	defer ch.Close()
 	queue, err := messaging.DeclareDispatchQueue(ch, cfg.Exchange, cfg.Queue, cfg.RoutingKey)
 	if err != nil {
-		logger.Error("declare dispatch queue", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("declare dispatch queue: %w", err)
 	}
 	if err = ch.Qos(cfg.Prefetch, 0, false); err != nil {
-		logger.Error("set consumer prefetch", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("set consumer prefetch: %w", err)
 	}
 	deliveries, err := ch.Consume(queue.Name, workerID, false, false, false, false, nil)
 	if err != nil {
-		logger.Error("start consumer", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("start consumer: %w", err)
 	}
 	logger.Info("worker started", "queue", queue.Name, "worker_id", workerID)
 	queries := sqlc.New(db)
@@ -362,11 +361,11 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case delivery, ok := <-deliveries:
 			if !ok {
 				logger.Error("RabbitMQ consumer stopped")
-				return
+				return nil
 			}
 			runID, err := messaging.DecodeDispatch(delivery.Body)
 			if err != nil {
@@ -374,11 +373,14 @@ func main() {
 				settleDelivery(logger, delivery, false, false)
 				continue
 			}
-			run, err := queries.GetJobRunByID(ctx, runID)
+			lookupCtx, cancelLookup := database.TxContext(ctx, dbCfg.DatabaseTxTimeout)
+			run, err := queries.GetJobRunByID(lookupCtx, runID)
+			cancelLookup()
 			if err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					settleDelivery(logger, delivery, true, false)
 				} else {
+					logger.Error("read dispatched run", "run_id", runID, "error", err)
 					settleDelivery(logger, delivery, false, true)
 				}
 				continue

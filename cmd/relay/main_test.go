@@ -72,7 +72,7 @@ func TestProcessBatchReleasesFailureAndPublishesAfterRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := &fakePublisher{err: errors.New("broker unavailable")}
-	count, err := processBatch(ctx, db, broken, "relay-a", 10, time.Minute)
+	count, err := processBatch(ctx, db, broken, "relay-a", 10, time.Minute, 15*time.Second)
 	if err == nil || count != 0 {
 		t.Fatalf("failed publish = (%d,%v), want zero published and visible error", count, err)
 	}
@@ -89,7 +89,7 @@ func TestProcessBatchReleasesFailureAndPublishesAfterRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	working := &fakePublisher{}
-	count, err = processBatch(ctx, db, working, "relay-a", 10, time.Minute)
+	count, err = processBatch(ctx, db, working, "relay-a", 10, time.Minute, 15*time.Second)
 	if err != nil || count != 1 {
 		t.Fatalf("successful publish = (%d,%v)", count, err)
 	}
@@ -110,5 +110,21 @@ func TestProcessBatchReleasesFailureAndPublishesAfterRetry(t *testing.T) {
 	}
 	if status != "PUBLISHED" {
 		t.Fatalf("status=%s, want PUBLISHED", status)
+	}
+}
+
+func TestBatchPoolWaitDeadline(t *testing.T) {
+	db := testsupport.IsolatedPostgresDB(t, "relay_deadline", nil)
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = processBatch(ctx, db, &fakePublisher{}, "relay", 10, time.Minute, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("expected operation deadline, got %v (parent %v)", err, ctx.Err())
 	}
 }

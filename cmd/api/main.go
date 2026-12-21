@@ -2,7 +2,7 @@
 //
 // Flow:
 //
-//	config.NewConfig() → DATABASE_* env + defaults
+//	config.NewServiceConfig("api") → DATABASE_* env + defaults
 //	database.NewPostgres() → *sql.DB pool (pgx via database/sql), ping on startup
 //	sqlc.New(db) → generated Queries (HealthCheck runs SELECT 1)
 //	api.NewRouter(db) → Echo; GET /v1/health/db calls queries.HealthCheck per request
@@ -56,7 +56,7 @@ func run() error {
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cfg, err := config.NewConfig()
+	cfg, err := config.NewServiceConfig("api")
 	if err != nil {
 		return err
 	}

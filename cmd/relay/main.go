@@ -46,10 +46,12 @@ func (p *amqpPublisher) Publish(ctx context.Context, body []byte) error {
 	}
 }
 
-func processBatch(ctx context.Context, db *sql.DB, publisher Publisher, workerID string, batchSize int, lockTTL time.Duration) (int, error) {
+func processBatch(ctx context.Context, db *sql.DB, publisher Publisher, workerID string, batchSize int, lockTTL, txTimeout time.Duration) (int, error) {
 	// [1] Claim rows in one short SQL statement so parallel relays divide work safely.
 	q := sqlc.New(db)
-	rows, err := q.ClaimOutboxBatch(ctx, sqlc.ClaimOutboxBatchParams{LockedBy: sql.NullString{String: workerID, Valid: true}, LockSeconds: int32(lockTTL.Seconds()), BatchSize: int32(batchSize)})
+	claimCtx, cancelClaim := database.TxContext(ctx, txTimeout)
+	rows, err := q.ClaimOutboxBatch(claimCtx, sqlc.ClaimOutboxBatchParams{LockedBy: sql.NullString{String: workerID, Valid: true}, LockSeconds: int32(lockTTL.Seconds()), BatchSize: int32(batchSize)})
+	cancelClaim()
 	if err != nil {
 		return 0, fmt.Errorf("claim outbox batch: %w", err)
 	}
@@ -59,14 +61,18 @@ func processBatch(ctx context.Context, db *sql.DB, publisher Publisher, workerID
 		// [2] Broker confirmation comes before marking the outbox record published.
 		if err := publisher.Publish(ctx, row.Message); err != nil {
 			// [3] Failures return to PENDING with bounded backoff; expired locks are reclaimed by the next claim.
-			_, releaseErr := q.ReleaseOutboxClaim(ctx, sqlc.ReleaseOutboxClaimParams{ID: row.ID, LockedBy: sql.NullString{String: workerID, Valid: true}, DelaySeconds: int32(backoff(row.PublishAttempts).Seconds()), LastError: sql.NullString{String: err.Error(), Valid: true}})
+			releaseCtx, cancelRelease := database.TxContext(ctx, txTimeout)
+			_, releaseErr := q.ReleaseOutboxClaim(releaseCtx, sqlc.ReleaseOutboxClaimParams{ID: row.ID, LockedBy: sql.NullString{String: workerID, Valid: true}, DelaySeconds: int32(backoff(row.PublishAttempts).Seconds()), LastError: sql.NullString{String: err.Error(), Valid: true}})
+			cancelRelease()
 			if releaseErr != nil {
 				return completed, errors.Join(fmt.Errorf("publish event %s: %w", row.ID, err), fmt.Errorf("release claim: %w", releaseErr))
 			}
 			failures = errors.Join(failures, fmt.Errorf("publish event %s: %w", row.ID, err))
 			continue
 		}
-		n, err := q.CompleteOutboxPublish(ctx, sqlc.CompleteOutboxPublishParams{ID: row.ID, LockedBy: sql.NullString{String: workerID, Valid: true}})
+		completeCtx, cancelComplete := database.TxContext(ctx, txTimeout)
+		n, err := q.CompleteOutboxPublish(completeCtx, sqlc.CompleteOutboxPublishParams{ID: row.ID, LockedBy: sql.NullString{String: workerID, Valid: true}})
+		cancelComplete()
 		if err != nil {
 			return completed, fmt.Errorf("complete publish %s: %w", row.ID, err)
 		}
@@ -87,46 +93,46 @@ func backoff(attempts int32) time.Duration {
 }
 
 func main() {
-	// [4] Load shared database settings and relay-specific transport settings.
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	dbCfg, err := config.NewConfig()
-	if err != nil {
-		logger.Error("load database config", "error", err)
+	if err := run(logger); err != nil {
+		logger.Error("relay startup failed", "error", err)
 		os.Exit(1)
+	}
+}
+
+func run(logger *slog.Logger) error {
+	// [4] Load shared database settings and relay-specific transport settings.
+	dbCfg, err := config.NewServiceConfig("relay")
+	if err != nil {
+		return fmt.Errorf("load database config: %w", err)
 	}
 	cfg, err := config.NewRelayConfig()
 	if err != nil {
-		logger.Error("load relay config", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("load relay config: %w", err)
 	}
 	workerID := instanceid.New(cfg.WorkerID)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	db, err := database.NewPostgres(ctx, dbCfg)
 	if err != nil {
-		logger.Error("connect database", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("connect database: %w", err)
 	}
 	defer db.Close()
 	conn, err := amqp091.Dial(cfg.RabbitURL)
 	if err != nil {
-		logger.Error("connect RabbitMQ", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("connect RabbitMQ: %w", err)
 	}
 	defer conn.Close()
 	ch, err := conn.Channel()
 	if err != nil {
-		logger.Error("open RabbitMQ channel", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("open RabbitMQ channel: %w", err)
 	}
 	defer ch.Close()
 	if _, err = messaging.DeclareDispatchQueue(ch, cfg.Exchange, cfg.Queue, cfg.RoutingKey); err != nil {
-		logger.Error("declare dispatch queue", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("declare dispatch queue: %w", err)
 	}
 	if err = ch.Confirm(false); err != nil {
-		logger.Error("enable publisher confirms", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("enable publisher confirms: %w", err)
 	}
 	pub := &amqpPublisher{ch: ch, confirms: ch.NotifyPublish(make(chan amqp091.Confirmation, 1)), exchange: cfg.Exchange, routing: cfg.RoutingKey}
 	// [5] Start a single poll loop so a slow publish never overlaps a batch in this process.
@@ -136,9 +142,9 @@ func main() {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-ticker.C:
-			count, err := processBatch(ctx, db, pub, workerID, cfg.BatchSize, cfg.LockTTL)
+			count, err := processBatch(ctx, db, pub, workerID, cfg.BatchSize, cfg.LockTTL, dbCfg.DatabaseTxTimeout)
 			if err != nil {
 				logger.Error("relay poll failed", "error", err)
 			}

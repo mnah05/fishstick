@@ -81,7 +81,9 @@ func recoverExpiredRun(ctx context.Context, db *sql.DB, runID uuid.UUID) (bool, 
 
 func processBatch(ctx context.Context, db *sql.DB, batchSize int, txTimeout time.Duration) (int, error) {
 	// [5] Find a bounded batch of running runs whose leases have expired.
-	ids, err := sqlc.New(db).ListExpiredRunningRunIDs(ctx, int32(batchSize))
+	listCtx, cancelList := database.TxContext(ctx, txTimeout)
+	ids, err := sqlc.New(db).ListExpiredRunningRunIDs(listCtx, int32(batchSize))
+	cancelList()
 	if err != nil {
 		return 0, fmt.Errorf("list expired runs: %w", err)
 	}
@@ -108,7 +110,7 @@ func processBatch(ctx context.Context, db *sql.DB, batchSize int, txTimeout time
 func main() {
 	// [1] Load database and watcher settings, then prepare structured logging.
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	dbCfg, err := config.NewConfig()
+	dbCfg, err := config.NewServiceConfig("watcher")
 	if err != nil {
 		logger.Error("load database config", "error", err)
 		os.Exit(1)

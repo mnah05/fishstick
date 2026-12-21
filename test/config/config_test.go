@@ -154,3 +154,34 @@ func TestNewWatcherConfigDefaultsAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestServicePoolLimits(t *testing.T) {
+	cleanDatabaseEnv(t)
+	t.Setenv("DATABASE_URL", "postgres://localhost/fishstick")
+	t.Setenv("DATABASE_MAX_OPEN_CONNS", "15")
+	t.Setenv("DATABASE_MAX_IDLE_CONNS", "2")
+	for _, service := range []string{"api", "scheduler", "watcher", "relay", "worker"} {
+		t.Run(service, func(t *testing.T) {
+			prefix := strings.ToUpper(service) + "_DATABASE_"
+			t.Setenv(prefix+"MAX_OPEN_CONNS", "4")
+			t.Setenv(prefix+"MAX_IDLE_CONNS", "1")
+			cfg, err := config.NewServiceConfig(service)
+			if err != nil || cfg.DatabaseMaxOpenConns != 4 || cfg.DatabaseMaxIdleConns != 1 {
+				t.Fatalf("service limits not applied: %v", err)
+			}
+			shared, err := config.NewConfig()
+			if err != nil || shared.DatabaseMaxOpenConns != 15 || shared.DatabaseMaxIdleConns != 2 {
+				t.Fatalf("shared limits changed: %v", err)
+			}
+			for _, value := range []string{"", "bad", "-1", "5"} {
+				t.Setenv(prefix+"MAX_IDLE_CONNS", value)
+				if _, err := config.NewServiceConfig(service); err == nil {
+					t.Errorf("accepted idle limit %q", value)
+				}
+			}
+		})
+	}
+	if _, err := config.NewServiceConfig("unknown"); err == nil {
+		t.Error("accepted unknown service")
+	}
+}

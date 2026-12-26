@@ -8,7 +8,9 @@ Fishstick is a Go service for scheduling and executing jobs. Run commands from t
 - `internal/` holds shared packages for HTTP handlers, configuration, messaging, scheduling, and database access.
 - `internal/database/migrations/` contains Goose migrations. SQLC reads these files to determine the schema.
 - `test/` contains integration and end-to-end suites. Package tests also live beside the Go files they exercise.
-- `docs/` describes run states, cancellation, and dead letters. `.docker/` contains Compose workflows.
+- `docs/` describes run states, cancellation, dead letters, database schema ([`docs/database-schema.md`](docs/database-schema.md)), and a full file map ([`docs/INDEX.md`](docs/INDEX.md)). `.docker/` contains Compose workflows.
+
+Start with [`docs/INDEX.md`](docs/INDEX.md) to find the file responsible for any route, service, query, or test. Fishstick uses a pure PostgreSQL `outbox_events` queue (`FOR UPDATE SKIP LOCKED`, no Redis/RabbitMQ/relay) and a 3-file API entry (`cmd/api/main.go` → `internal/router/router.go` → `internal/router/routes.go`).
 
 ## Build and run locally
 

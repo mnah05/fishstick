@@ -18,8 +18,9 @@ Check the target before migrating. Migrations inherit the shared server
 timeouts. If a migration needs more time, scope any override to that process.
 
 Continue with the [API quickstart](../../cmd/api/README.md) or the
-[full pipeline](../../.docker/README.md). See the [configuration reference](../config/README.md)
-for defaults and [SQLC guide](sqlc/README.md) for query generation.
+[full pipeline](../../.docker/README.md). See the [database schema diagram](../../docs/database-schema.md)
+for tables, columns, and indexes, the [configuration reference](../config/README.md)
+for defaults, and the [SQLC guide](sqlc/README.md) for query generation.
 
 ## Pool sizing
 

@@ -32,7 +32,7 @@ Jobs, run history, delayed retries, dead letters, and the dispatch queue all liv
 
 | Command | Role | Default Port |
 | --- | --- | --- |
-| `cmd/migrate` | Applies Goose SQL migrations (`00001`–`00005`) and exits. | — |
+| `cmd/migrate` | Applies Goose SQL migrations (`00001`–`00006`) and exits. | — |
 | `cmd/api` | HTTP server (`main.go` → `router.New(Deps)` → `routes.go` → `handler` → `service` → `repository` → `sqlc`). | `:8080` |
 | `cmd/schedular` | Polls due `ONCE`/`CRON` jobs with `FOR UPDATE SKIP LOCKED`, creates `QUEUED` runs + `outbox_events` rows atomically, advances `next_run_at`. | `:8081` *(health)* |
 | `cmd/worker` | Claims `JOB_DISPATCH` rows from `outbox_events`, locks & executes `job_runs` with heartbeats and fencing tokens, deletes the queue row after handling. | — |
@@ -206,7 +206,7 @@ Full details: [docs/e2e-results.md](docs/e2e-results.md). Actual throughput depe
 
 ### When it breaks (and what to do next)
 1. **High sustained queue churn (~1,000–3,000+ completed jobs/s)**: each job performs multiple writes (insert run + queue row, claim, heartbeat, finish, delete). At that scale, Postgres NVMe IOPS and MVCC/vacuum overhead become the bottleneck.
-   - *First step:* add a partial index on `outbox_events` (`WHERE status IN ('PENDING','INFLIGHT') AND event_kind = 'JOB_DISPATCH'`), tune `autovacuum`, and batch worker claims.
+   - *First step:* tune `autovacuum` on `outbox_events` and batch worker claims (`outbox_events_dispatch_ready_idx` partial index is already added in migration `00006`).
    - *Next step (beyond ~3k–5k jobs/s):* move the hot dispatch queue to Redis Streams, NATS, or SQS while keeping `outbox_events` as the transactional source.
 2. **Poison-pill queue rows**: `outbox_events` has no max-claim cap yet, so a corrupt dispatch row (if not matched to a valid `row.RunID`) could keep getting reclaimed after `locked_until` expires.
 3. **Out-of-band deletions**: no reconciler scans for stranded `QUEUED`/`RETRY_WAIT` rows if someone manually deletes their `outbox_events` row.
@@ -221,6 +221,7 @@ Full details: [docs/e2e-results.md](docs/e2e-results.md). Actual throughput depe
 - [internal/config/README.md](internal/config/README.md) — all environment variables & defaults
 - [internal/database/README.md](internal/database/README.md) — pool sizing, timeouts, lock diagnostics
 - [internal/database/sqlc/README.md](internal/database/sqlc/README.md) — SQLC queries & regeneration
+- [docs/database-schema.md](docs/database-schema.md) — visual ER diagram, column list, ownership matrix, and indexes
 - [docs/state-machines.md](docs/state-machines.md) — persisted states & transition owners
 - [docs/cancellation.md](docs/cancellation.md) — cooperative cancellation protocol
 - [docs/dlq-api.md](docs/dlq-api.md) — dead-letter queue endpoints

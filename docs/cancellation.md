@@ -20,11 +20,19 @@ run status.
 | `RUNNING` | Lease expires | Lease watcher retries or dead-letters according to attempts remaining |
 | Terminal state | Cancel API request | Conflict; terminal state is preserved |
 
-`CancelRun` makes the API transition conditional. Worker completion queries also
-check `worker_id` and `fencing_token`; a worker whose lease was reclaimed cannot
-overwrite the current owner. Heartbeats extend the lease and check for
-`CANCEL_REQUESTED`. Cancellation is cooperative: Go cannot stop a handler that
-ignores its context.
+`CancelRun` makes the API transition conditional. Immediate cancellation of
+`QUEUED` or `RETRY_WAIT` sets `cancel_requested_at`, `cancelled_at`, and
+`finished_at` to the same request time and clears `retry_at`. An existing outbox event may still be delivered, but the
+worker cannot claim the cancelled run. Cancelling `RUNNING` changes the status
+to `CANCEL_REQUESTED` and sets `cancel_requested_at`
+(and optional `cancel_reason`); `cancelled_at`, `finished_at`, and `retry_at`
+stay unchanged until a later transition finishes the run. Repeating cancel on
+`CANCEL_REQUESTED` changes no columns.
+
+Worker completion queries also check `worker_id` and `fencing_token`; a worker
+whose lease was reclaimed cannot overwrite the current owner. Heartbeats extend
+the lease and check for `CANCEL_REQUESTED`. Cancellation is cooperative: Go
+cannot stop a handler that ignores its context.
 
 The lease watcher only processes expired `RUNNING` runs. Expired
 `CANCEL_REQUESTED` runs remain on the worker's cancellation recovery path and

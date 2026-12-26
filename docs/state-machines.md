@@ -24,10 +24,14 @@ been created and the job will not be selected again. `CRON` still requires
 `next_run_at`. `MANUAL` requires it to remain null.
 
 Create and update validate through `internal/api/schedule.go` and
-`internal/schedule`. An update of an exhausted `ONCE` job still requires a
-future `scheduled_at`, because the API recomputes `next_run_at` from the merged
-schedule. The scheduler is the only writer that stores a null `next_run_at` on
-an existing `ONCE` job.
+`internal/schedule`. A normal update of a scheduled job recomputes
+`next_run_at` from the merged schedule, so an `ONCE` timestamp in the past must
+be changed before the update can succeed. A metadata-only update of an exhausted
+`ONCE` job (null `next_run_at`) preserves that null and does not rearm it.
+Changing `schedule_type`, `scheduled_at`, `cron_expression`, or `timezone` is a
+schedule change: the merged schedule is validated and `next_run_at` recomputed.
+The scheduler is the only writer that stores a null `next_run_at` on an existing
+`ONCE` job.
 
 ## Scheduler occurrence
 
@@ -157,6 +161,13 @@ INFLIGHT (expired lock) -> INFLIGHT (reclaimed by another relay)
 has no ceiling, so a row that can never publish retries indefinitely at the
 five-minute backoff cap and has no dead-letter equivalent. Operators diagnose
 it through `last_error`.
+
+The relay exits if RabbitMQ is unavailable at startup. Once a session has
+started, broker disconnects and channel closes trigger automatic reconnect with
+jittered exponential backoff (first wait 250–500 ms, capped at 10 s), topology redeclaration, and fresh
+publisher confirms on the new channel; old-channel confirmations are discarded.
+`RELAY_LOCK_TTL` is truncated to whole seconds (1 through 2147483647), and
+expired `INFLIGHT` locks remain reclaimable.
 
 
 ## Dead-letter resolution

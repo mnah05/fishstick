@@ -3,7 +3,7 @@
 `NewRouter(db *sql.DB)` creates the SQLC queries and registers Echo routes under
 `/v1`. `cmd/api` serves the router on `:8080`. `NewTestRouter(db)` is the same
 routes with minimal Echo middleware for tests (no request-logging middleware).
-There is no authentication.
+There is no authentication. Production request logging omits request and response bodies. The request body limit remains 10M.
 [router.go](router.go) is the authoritative route list.
 
 See [state-machines.md](../../docs/state-machines.md) for persisted state
@@ -37,21 +37,30 @@ Send a JSON object containing `name`, `event_type`, and `schedule_type`.
 
 | Schedule | Validation and stored next run |
 | --- | --- |
-| `MANUAL` | No scheduled timestamp or nonblank cron expression; `next_run_at` is null |
-| `ONCE` | Future `scheduled_at` required; no nonblank cron expression; next run equals that timestamp. After the scheduler fires it, `next_run_at` is null until a later update supplies a new future `scheduled_at`. |
-| `CRON` | Cron expression required; no scheduled timestamp; next run is computed in the selected timezone |
+| `MANUAL` | `scheduled_at` and `cron_expression` must be omitted; `next_run_at` is null |
+| `ONCE` | Future `scheduled_at` required; `cron_expression` must be omitted; next run equals that timestamp. After the scheduler fires it, `next_run_at` is null; metadata-only edits keep it null until a schedule field supplies a new future `scheduled_at`. |
+| `CRON` | Cron expression required; `scheduled_at` must be omitted; next run is computed in the selected timezone |
 
-Cron accepts five-field expressions and descriptors supported by `robfig/cron`.
-Timezone defaults to `UTC` and must be a valid IANA location. Retry/timeout
-defaults are 3 attempts, 30 seconds of retry delay, and 120 seconds of timeout.
-Attempts and timeout must be positive; retry delay may be zero.
+Cron accepts five-field expressions and descriptors supported by `robfig/cron`;
+`@every` intervals must be positive. Timezone defaults to `UTC` and must be a
+valid IANA location. Retry/timeout defaults are 3 attempts, 30 seconds of retry
+delay, and 120 seconds of timeout. Attempts and timeout must be positive; retry
+delay may be zero.
+
+Text fields (`name`, `event_type`, `timezone`, `cron_expression`) and the
+payload must not contain NUL characters; escaped payload sequences such as
+`\u0000` are rejected, while an escaped backslash before `u0000` is preserved.
+Request bodies must contain exactly one JSON value with no trailing JSON.
+Trimmed `Idempotency-Key` and `event_type` values are limited to 2048 bytes.
 
 The optional `Idempotency-Key` header is trimmed and stored on the job. Reusing
 it with the same decoded request hash returns the existing job; a different hash
 returns `409 IDEMPOTENCY_KEY_REUSED`. The key is global across job creation.
-Validation runs before replay lookup, so a repeated ONCE request whose timestamp
-is now in the past fails validation. Hashing occurs before applying storage
-defaults; omitted values and explicit defaults need not produce the same hash.
+Replay lookup runs before the length limit, so a historical oversized key can
+still replay an existing job; it cannot create a new one. Validation runs before
+replay lookup, so a repeated ONCE request whose timestamp is now in the past
+fails validation. Hashing occurs before applying storage defaults; omitted values
+and explicit defaults need not produce the same hash.
 
 Creation stores a definition only. It does not create a run or dispatch event.
 
@@ -102,12 +111,15 @@ Optional JSON body:
 
 An empty body is allowed.
 
+The POST body is optional JSON and must contain exactly one value when present;
+a NUL character in `reason` is rejected with `400 VALIDATION_ERROR`.
+
 The handler uses a transaction, locks the run with `SELECT ... FOR UPDATE`, then:
 
 | Current status | Effect | HTTP |
 | --- | --- | --- |
-| `QUEUED`, `RETRY_WAIT` | Set `CANCELLED`, `cancel_requested_at`, `cancelled_at`, optional `cancel_reason` | `200` |
-| `RUNNING` | Set `CANCEL_REQUESTED`, `cancel_requested_at`, optional `cancel_reason` (worker should observe and finish) | `202` |
+| `QUEUED`, `RETRY_WAIT` | Set `CANCELLED`; set `cancel_requested_at`, `cancelled_at`, and `finished_at` to the request time; clear `retry_at`; apply optional `cancel_reason` | `200` |
+| `RUNNING` | Set `CANCEL_REQUESTED` and `cancel_requested_at`, optional `cancel_reason`; leave `cancelled_at`, `finished_at`, and `retry_at` unchanged (worker should observe and finish) | `202` |
 | `CANCEL_REQUESTED` | No row change (idempotent) | `200` |
 | `SUCCEEDED`, `FAILED`, `CANCELLED` | Refuse | `409` with code `RUN_ALREADY_TERMINAL` |
 | Any other status | Refuse | `409` with code `RUN_NOT_CANCELLABLE` |
@@ -120,9 +132,17 @@ DLQ list/get are available at `GET /v1/dlq` and `GET /v1/dlq/:run_id`.
 
 Send a JSON object with any subset of the create fields. Omitted fields keep
 their values. `scheduled_at: null` explicitly clears that timestamp; schedule
-type changes also clear incompatible fields. Validation runs on the merged job
-and recomputes `next_run_at`, so an existing ONCE timestamp in the past must be
-changed before the update can succeed. Existing run snapshots are not updated.
+type changes also clear incompatible fields. Same NUL, JSON-shape, cron
+interval, and trimmed `event_type` length (2048 bytes) validation as create
+applies.
+
+Validation runs on the merged job and normally recomputes `next_run_at`, so an
+existing ONCE timestamp in the past must be changed before the update can
+succeed. An exhausted `ONCE` job (`next_run_at` is null) keeps that null on
+metadata-only edits and is not rearmed. Providing `schedule_type`,
+`scheduled_at`, `cron_expression`, or `timezone` counts as a schedule change, so
+the merged schedule is validated and `next_run_at` is recomputed. Existing run
+snapshots are not updated.
 
 Updates start a read-committed transaction and acquire the job row with
 `GetJobForUpdate`. The busy check, merged-field validation, update, and response
@@ -147,23 +167,28 @@ serializes updates and claims.
 
 ## Trigger a manual run
 
-Send no body and supply a nonblank `Idempotency-Key`. The route accepts any
-existing job, including ONCE and CRON definitions, and leaves automatic schedule
-fields unchanged. Overlapping manual executions are allowed.
+Send no body and supply a nonblank `Idempotency-Key` of at most 2048 bytes. The
+route accepts any existing job, including ONCE and CRON definitions, and leaves
+automatic schedule fields unchanged. Overlapping manual executions are allowed.
+An existing historical key longer than 2048 bytes can still replay its stored
+run (using the same hash check); it cannot create a new run or index entry, and
+a non-matching request receives `400 VALIDATION_ERROR` if no stored run matches.
 
 The handler in [api.runs.go](api.runs.go) performs these steps:
 
 1. Validate the job UUID, header, and absence of a body.
 2. Begin a read-committed transaction and bind queries with `WithTx`.
-3. Allocate UUIDv7 IDs and encode the dispatch message.
+3. For keys within the 2048-byte limit, allocate UUIDv7 IDs and encode the
+   dispatch message.
 4. Call `ManualJobRunWithOutbox`. One SQL statement takes a `FOR SHARE` snapshot
    of the job, inserts a `QUEUED` run with zero attempts and
    `scheduled_for = NOW()`, and inserts its `PENDING`, `JOB_DISPATCH` event. The
    statement copies event type, payload, timeout, retry delay, and maximum
    attempts from the job, and uses the idempotency unique index to suppress
    duplicate inserts.
-5. On conflict, look up the existing run. Return it when the request hash
-   matches; return `409 IDEMPOTENCY_KEY_REUSED` otherwise.
+5. On insert conflict, or when a key exceeds 2048 bytes, look up the existing
+   run. Return it when the request hash matches; return
+   `409 IDEMPOTENCY_KEY_REUSED` otherwise.
 6. Commit, then return `202` with the run. An error before commit rolls back both
    inserts. Concurrent triggers share the job lock; updates still use
    `GetJobForUpdate` and wait for trigger transactions.

@@ -30,5 +30,13 @@ cover success, retry exhaustion, cancellation, lease recovery, and fencing when
 
 The claim commits before the handler runs. Lookups, heartbeats and finalization
 each have their own database deadline.
-See [pool overrides](../../internal/config/README.md#per-service-overrides) and
+
+The worker exits at startup if PostgreSQL or RabbitMQ is unavailable. After the
+first successful session, a RabbitMQ disconnect or consumer-channel close is
+recovered automatically: the worker waits with jittered exponential backoff
+(first wait 250–500 ms, capped at 10 s), reconnects, redeclares the queue, reapplies prefetch, and
+restarts the consumer. Sessions reconnect serially, so an in-flight handler
+attempts to settle its delivery on the original channel before the new channel is used.
+Shutdown cancels backoff waits and interrupts RabbitMQ dialing/handshake. See
+[pool overrides](../../internal/config/README.md#per-service-overrides) and
 [timeout troubleshooting](../../internal/database/README.md#timeout-troubleshooting).

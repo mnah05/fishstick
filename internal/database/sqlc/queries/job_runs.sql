@@ -185,6 +185,9 @@ SET
     cancel_requested_at = sqlc.arg('cancel_requested_at'),
     cancelled_at = CASE WHEN status = 'RUNNING' THEN NULL
         ELSE sqlc.arg('cancel_requested_at')::timestamptz END,
+    finished_at = CASE WHEN status = 'RUNNING' THEN finished_at
+        ELSE sqlc.arg('cancel_requested_at')::timestamptz END,
+    retry_at = CASE WHEN status = 'RUNNING' THEN retry_at ELSE NULL END,
     cancel_reason = COALESCE(sqlc.narg('cancel_reason')::text, cancel_reason)
 WHERE id = $1
   AND status IN ('QUEUED', 'RETRY_WAIT', 'RUNNING')

@@ -130,6 +130,9 @@ func (s *server) createJob(c echo.Context) error {
 	if err := c.Validate(&req); err != nil {
 		return writeValidationError(c, err)
 	}
+	if err := validateJobInput(req.Payload, &req.Name, &req.EventType, &req.Timezone, req.CronExpression); err != nil {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.EventType = strings.TrimSpace(req.EventType)
 
@@ -154,6 +157,13 @@ func (s *server) createJob(c echo.Context) error {
 		}
 	}
 
+	// Look up old keys before applying limits to new index entries.
+	if len(key) > maxIndexedBytes {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Idempotency-Key must not exceed 2048 bytes", nil)
+	}
+	if len(req.EventType) > maxIndexedBytes {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "event_type must not exceed 2048 bytes", nil)
+	}
 	params, err := buildCreateJobParams(req, payload, nextRun, key, hash, hasKey)
 	if err != nil {
 		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to prepare job", nil)
@@ -188,6 +198,12 @@ func (s *server) updateJob(c echo.Context) error {
 		return writeValidationError(c, err)
 	}
 
+	if err := validateJobInput(req.Payload, req.Name, req.EventType, req.Timezone, req.CronExpression); err != nil {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+	}
+	if req.EventType != nil && len(strings.TrimSpace(*req.EventType)) > maxIndexedBytes {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "event_type must not exceed 2048 bytes", nil)
+	}
 	ctx := c.Request().Context()
 	tx, qtx, err := s.beginTx(ctx)
 	if err != nil {
@@ -215,11 +231,15 @@ func (s *server) updateJob(c echo.Context) error {
 	if err != nil {
 		return rollbackAPIError(tx, c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 	}
-	merged.NextRunAt, err = ScheduleFromJob(merged).NextRun(time.Now().UTC())
-	if err != nil {
-		return rollbackAPIError(tx, c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+	// Metadata edits must not rearm a consumed ONCE schedule.
+	exhausted := existing.ScheduleType == ScheduleOnce && !existing.NextRunAt.Valid
+	scheduleChanged := req.ScheduleType != nil || req.ScheduledAt.IsSet() || req.CronExpression != nil || req.Timezone != nil
+	if !exhausted || scheduleChanged {
+		merged.NextRunAt, err = ScheduleFromJob(merged).NextRun(time.Now().UTC())
+		if err != nil {
+			return rollbackAPIError(tx, c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
+		}
 	}
-
 	if err := qtx.UpdateJob(ctx, jobToUpdateParams(merged)); err != nil {
 		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to update job", nil)
 	}

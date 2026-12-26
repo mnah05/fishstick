@@ -5,6 +5,7 @@ package schedule
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -25,4 +26,18 @@ func NextCron(expression, timezone string, now time.Time) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("parse cron expression: %w", err)
 	}
 	return parsed.Next(now.In(location)).UTC(), nil
+}
+
+// ValidateInterval guards against robfig rounding nonpositive intervals up to one second.
+func ValidateInterval(expression string) error {
+	fields := strings.Fields(expression)
+	for i, field := range fields {
+		if field == "@every" && i+1 < len(fields) {
+			duration, err := time.ParseDuration(fields[i+1])
+			if err != nil || duration <= 0 {
+				return fmt.Errorf("interval must be positive")
+			}
+		}
+	}
+	return nil
 }

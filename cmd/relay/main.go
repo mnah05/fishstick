@@ -16,34 +16,10 @@ import (
 	"github.com/fishstick/internal/database/sqlc"
 	"github.com/fishstick/internal/instanceid"
 	"github.com/fishstick/internal/messaging"
-	"github.com/rabbitmq/amqp091-go"
 )
 
 type Publisher interface {
 	Publish(context.Context, []byte) error
-}
-type amqpPublisher struct {
-	ch                *amqp091.Channel
-	confirms          <-chan amqp091.Confirmation
-	exchange, routing string
-}
-
-func (p *amqpPublisher) Publish(ctx context.Context, body []byte) error {
-	if err := p.ch.PublishWithContext(ctx, p.exchange, p.routing, true, false, amqp091.Publishing{ContentType: "application/json", DeliveryMode: amqp091.Persistent, Body: body, Timestamp: time.Now().UTC()}); err != nil {
-		return err
-	}
-	select {
-	case confirmation, ok := <-p.confirms:
-		if !ok {
-			return errors.New("RabbitMQ publisher confirmation channel closed")
-		}
-		if !confirmation.Ack {
-			return errors.New("RabbitMQ rejected message")
-		}
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 func processBatch(ctx context.Context, db *sql.DB, publisher Publisher, workerID string, batchSize int, lockTTL, txTimeout time.Duration) (int, error) {
@@ -118,39 +94,13 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer db.Close()
-	conn, err := amqp091.Dial(cfg.RabbitURL)
-	if err != nil {
-		return fmt.Errorf("connect RabbitMQ: %w", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		return fmt.Errorf("open RabbitMQ channel: %w", err)
-	}
-	defer ch.Close()
-	if _, err = messaging.DeclareDispatchQueue(ch, cfg.Exchange, cfg.Queue, cfg.RoutingKey); err != nil {
-		return fmt.Errorf("declare dispatch queue: %w", err)
-	}
-	if err = ch.Confirm(false); err != nil {
-		return fmt.Errorf("enable publisher confirms: %w", err)
-	}
-	pub := &amqpPublisher{ch: ch, confirms: ch.NotifyPublish(make(chan amqp091.Confirmation, 1)), exchange: cfg.Exchange, routing: cfg.RoutingKey}
-	// [5] Start a single poll loop so a slow publish never overlaps a batch in this process.
-	logger.Info("relay started", "interval", cfg.Interval, "batch_size", cfg.BatchSize)
-	ticker := time.NewTicker(cfg.Interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-			count, err := processBatch(ctx, db, pub, workerID, cfg.BatchSize, cfg.LockTTL, dbCfg.DatabaseTxTimeout)
-			if err != nil {
-				logger.Error("relay poll failed", "error", err)
-			}
-			if count > 0 {
-				logger.Info("outbox events published", "count", count)
-			}
+	return messaging.RunPublisher(ctx, logger, cfg, func(pub *messaging.Publisher) {
+		count, err := processBatch(ctx, db, pub, workerID, cfg.BatchSize, cfg.LockTTL, dbCfg.DatabaseTxTimeout)
+		if err != nil {
+			logger.Error("relay poll failed", "error", err)
 		}
-	}
+		if count > 0 {
+			logger.Info("outbox events published", "count", count)
+		}
+	})
 }

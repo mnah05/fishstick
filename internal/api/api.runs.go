@@ -87,56 +87,62 @@ func (s *server) triggerJob(c echo.Context) error {
 	}
 	defer tx.Rollback()
 
-	runID, err := uuid.NewV7()
-	if err != nil {
-		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate run ID", nil)
-	}
-	outboxID, err := uuid.NewV7()
-	if err != nil {
-		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate outbox ID", nil)
-	}
-	message, err := messaging.EncodeDispatch(runID)
-	if err != nil {
-		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
-	}
-	// The insert takes a shared snapshot of the job, so triggers for the same
-	// job do not serialize, and the unique index arbitrates concurrent retries
-	// with the same idempotency key.
-	run, err := qtx.ManualJobRunWithOutbox(ctx, sqlc.ManualJobRunWithOutboxParams{
-		JobID: jobID, ID: runID,
-		TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
-		TriggerRequestHash:    sql.NullString{String: hash, Valid: true},
-		OutboxID: outboxID, Message: message,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		existing, lookupErr := qtx.GetManualRunByIdempotencyKey(ctx, sqlc.GetManualRunByIdempotencyKeyParams{
-			JobID:                 jobID,
+	// Historical oversized keys can replay, but must never create a new index entry.
+	if len(key) <= maxIndexedBytes {
+		runID, err := uuid.NewV7()
+		if err != nil {
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate run ID", nil)
+		}
+		outboxID, err := uuid.NewV7()
+		if err != nil {
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate outbox ID", nil)
+		}
+		message, err := messaging.EncodeDispatch(runID)
+		if err != nil {
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to encode dispatch event", nil)
+		}
+		// The insert takes a shared snapshot of the job, so triggers for the same
+		// job do not serialize, and the unique index arbitrates concurrent retries
+		// with the same idempotency key.
+		run, err := qtx.ManualJobRunWithOutbox(ctx, sqlc.ManualJobRunWithOutboxParams{
+			JobID: jobID, ID: runID,
 			TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
+			TriggerRequestHash:    sql.NullString{String: hash, Valid: true},
+			OutboxID:              outboxID, Message: message,
 		})
-		if lookupErr == nil {
-			if err := tx.Rollback(); err != nil {
-				return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
+		if err == nil {
+			if err := tx.Commit(); err != nil {
+				return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to commit triggered run", nil)
 			}
-			if !existing.TriggerRequestHash.Valid || existing.TriggerRequestHash.String != hash {
-				return writeAPIError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "idempotency key was already used with a different request body", nil)
-			}
-			return c.JSON(http.StatusAccepted, runToResponse(existing))
+			return c.JSON(http.StatusAccepted, manualRunWithOutboxToResponse(run))
 		}
-		if !errors.Is(lookupErr, sql.ErrNoRows) {
-			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to lookup idempotency key", nil)
+		if !errors.Is(err, sql.ErrNoRows) {
+			return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run and dispatch event", nil)
 		}
+	}
+	existing, lookupErr := qtx.GetManualRunByIdempotencyKey(ctx, sqlc.GetManualRunByIdempotencyKeyParams{
+		JobID:                 jobID,
+		TriggerIdempotencyKey: sql.NullString{String: key, Valid: true},
+	})
+	if lookupErr == nil {
 		if err := tx.Rollback(); err != nil {
 			return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
 		}
-		return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
+		if !existing.TriggerRequestHash.Valid || existing.TriggerRequestHash.String != hash {
+			return writeAPIError(c, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED", "idempotency key was already used with a different request body", nil)
+		}
+		return c.JSON(http.StatusAccepted, runToResponse(existing))
 	}
-	if err != nil {
-		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to create job run and dispatch event", nil)
+	if !errors.Is(lookupErr, sql.ErrNoRows) {
+		return rollbackAPIError(tx, c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to lookup idempotency key", nil)
 	}
-	if err := tx.Commit(); err != nil {
-		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to commit triggered run", nil)
+	if err := tx.Rollback(); err != nil {
+		return writeAPIError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to finish transaction", nil)
 	}
-	return c.JSON(http.StatusAccepted, manualRunWithOutboxToResponse(run))
+	if len(key) > maxIndexedBytes {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "Idempotency-Key must not exceed 2048 bytes", nil)
+	}
+	return writeAPIError(c, http.StatusNotFound, "NOT_FOUND", "job not found", nil)
 }
 
 // getJobRun returns one run by id; it must belong to the given job.
@@ -244,10 +250,12 @@ func (s *server) cancelRun(c echo.Context) error {
 		return err
 	}
 	var req CancelRunRequest
-	if c.Request().Body != nil {
-		dec := json.NewDecoder(c.Request().Body)
-		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "request body must be valid JSON", nil)
+	if err := decodeBody(c.Request().Body, &req, true); err != nil {
+		return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", "request body must be valid JSON", nil)
+	}
+	if req.Reason != nil {
+		if err := validateText(*req.Reason); err != nil {
+			return writeAPIError(c, http.StatusBadRequest, "VALIDATION_ERROR", err.Error(), nil)
 		}
 	}
 	var reason sql.NullString

@@ -18,7 +18,6 @@ import (
 	"github.com/fishstick/internal/messaging"
 	"github.com/fishstick/internal/runstatus"
 	"github.com/google/uuid"
-	"github.com/rabbitmq/amqp091-go"
 )
 
 type Handler func(context.Context, sqlc.JobRun) ([]byte, error)
@@ -39,18 +38,6 @@ func developmentHandler(delay time.Duration) Handler {
 			}
 		}
 		return []byte(`{}`), nil
-	}
-}
-
-func settleDelivery(logger *slog.Logger, delivery amqp091.Delivery, acknowledge, requeue bool) {
-	var err error
-	if acknowledge {
-		err = delivery.Ack(false)
-	} else {
-		err = delivery.Nack(false, requeue)
-	}
-	if err != nil {
-		logger.Error("settle RabbitMQ delivery", "acknowledge", acknowledge, "requeue", requeue, "error", err)
 	}
 }
 
@@ -334,67 +321,26 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("connect database: %w", err)
 	}
 	defer db.Close()
-	conn, err := amqp091.Dial(cfg.RabbitURL)
-	if err != nil {
-		return fmt.Errorf("connect RabbitMQ: %w", err)
-	}
-	defer conn.Close()
-	ch, err := conn.Channel()
-	if err != nil {
-		return fmt.Errorf("open RabbitMQ channel: %w", err)
-	}
-	defer ch.Close()
-	queue, err := messaging.DeclareDispatchQueue(ch, cfg.Exchange, cfg.Queue, cfg.RoutingKey)
-	if err != nil {
-		return fmt.Errorf("declare dispatch queue: %w", err)
-	}
-	if err = ch.Qos(cfg.Prefetch, 0, false); err != nil {
-		return fmt.Errorf("set consumer prefetch: %w", err)
-	}
-	deliveries, err := ch.Consume(queue.Name, workerID, false, false, false, false, nil)
-	if err != nil {
-		return fmt.Errorf("start consumer: %w", err)
-	}
-	logger.Info("worker started", "queue", queue.Name, "worker_id", workerID)
 	queries := sqlc.New(db)
-	// [8] Ack only after the database transition succeeds; requeue transient failures.
-	for {
-		select {
-		case <-ctx.Done():
+	return messaging.RunConsumer(ctx, logger, cfg, workerID, func(ctx context.Context, runID uuid.UUID) error {
+		lookupCtx, cancelLookup := database.TxContext(ctx, dbCfg.DatabaseTxTimeout)
+		run, err := queries.GetJobRunByID(lookupCtx, runID)
+		cancelLookup()
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil
-		case delivery, ok := <-deliveries:
-			if !ok {
-				logger.Error("RabbitMQ consumer stopped")
-				return nil
-			}
-			runID, err := messaging.DecodeDispatch(delivery.Body)
-			if err != nil {
-				logger.Error("decode dispatch message", "error", err)
-				settleDelivery(logger, delivery, false, false)
-				continue
-			}
-			lookupCtx, cancelLookup := database.TxContext(ctx, dbCfg.DatabaseTxTimeout)
-			run, err := queries.GetJobRunByID(lookupCtx, runID)
-			cancelLookup()
-			if err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
-					settleDelivery(logger, delivery, true, false)
-				} else {
-					logger.Error("read dispatched run", "run_id", runID, "error", err)
-					settleDelivery(logger, delivery, false, true)
-				}
-				continue
-			}
-			handler := handlers[run.EventTypeSnapshot]
-			if handler == nil {
-				handler = handlers["*"]
-			}
-			if err := processRun(ctx, db, runID, workerID, cfg.LeaseDuration, cfg.HeartbeatInterval, cfg.ShutdownGrace, dbCfg.DatabaseTxTimeout, handler); err != nil {
-				logger.Error("run processing failed", "run_id", runID, "error", err)
-				settleDelivery(logger, delivery, false, true)
-			} else {
-				settleDelivery(logger, delivery, true, false)
-			}
 		}
-	}
+		if err != nil {
+			logger.Error("read dispatched run", "run_id", runID, "error", err)
+			return err
+		}
+		handler := handlers[run.EventTypeSnapshot]
+		if handler == nil {
+			handler = handlers["*"]
+		}
+		err = processRun(ctx, db, runID, workerID, cfg.LeaseDuration, cfg.HeartbeatInterval, cfg.ShutdownGrace, dbCfg.DatabaseTxTimeout, handler)
+		if err != nil {
+			logger.Error("run processing failed", "run_id", runID, "error", err)
+		}
+		return err
+	})
 }

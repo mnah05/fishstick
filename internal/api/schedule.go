@@ -71,7 +71,7 @@ func (s Schedule) NextRun(now time.Time) (sql.NullTime, error) {
 		if s.ScheduledAt != nil {
 			return sql.NullTime{}, fmt.Errorf("scheduled_at must be omitted when schedule_type is MANUAL")
 		}
-		if !isBlank(s.CronExpression) {
+		if s.CronExpression != nil {
 			return sql.NullTime{}, fmt.Errorf("cron_expression must be omitted when schedule_type is MANUAL")
 		}
 		return sql.NullTime{}, nil
@@ -79,7 +79,7 @@ func (s Schedule) NextRun(now time.Time) (sql.NullTime, error) {
 		if s.ScheduledAt == nil {
 			return sql.NullTime{}, fmt.Errorf("scheduled_at is required when schedule_type is ONCE")
 		}
-		if !isBlank(s.CronExpression) {
+		if s.CronExpression != nil {
 			return sql.NullTime{}, fmt.Errorf("cron_expression must be omitted when schedule_type is ONCE")
 		}
 		if s.ScheduledAt.Before(now) {
@@ -92,6 +92,9 @@ func (s Schedule) NextRun(now time.Time) (sql.NullTime, error) {
 		}
 		if isBlank(s.CronExpression) {
 			return sql.NullTime{}, fmt.Errorf("cron_expression is required when schedule_type is CRON")
+		}
+		if err := schedule.ValidateInterval(*s.CronExpression); err != nil {
+			return sql.NullTime{}, fmt.Errorf("invalid cron_expression")
 		}
 		next, err := schedule.NextCron(*s.CronExpression, location.String(), now)
 		if err != nil {

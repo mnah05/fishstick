@@ -47,3 +47,16 @@ func TestWorkerConfigLeaseAndHeartbeatRules(t *testing.T) {
 		t.Fatal("heartbeat interval equal to lease was accepted")
 	}
 }
+
+func TestRelayLockSecondsRange(t *testing.T) {
+	for _, ttl := range []string{"500ms", "2147483648s"} {
+		t.Setenv("RELAY_LOCK_TTL", ttl)
+		if _, err := config.NewRelayConfig(); err == nil {
+			t.Errorf("accepted %s", ttl)
+		}
+	}
+	t.Setenv("RELAY_LOCK_TTL", "1s")
+	if _, err := config.NewRelayConfig(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -108,7 +108,10 @@ func NewRelayConfig() (*RelayConfig, error) {
 	defaults["shutdown_grace"] = "10s"
 	defaults["worker_id"] = "relay-1"
 	err := loadProcessConfig("RELAY_", defaults, c)
-	if err == nil && (c.Interval <= 0 || c.BatchSize <= 0 || c.LockTTL <= 0 || c.ShutdownGrace <= 0 || c.Exchange == "" || c.Queue == "" || c.RoutingKey == "" || c.WorkerID == "") {
+	if err == nil && (c.LockTTL < time.Second || c.LockTTL/time.Second > math.MaxInt32) {
+		return c, fmt.Errorf("RELAY_LOCK_TTL must be between 1 and %d whole seconds", math.MaxInt32)
+	}
+	if err == nil && (c.Interval <= 0 || c.BatchSize <= 0 || c.ShutdownGrace <= 0 || c.Exchange == "" || c.Queue == "" || c.RoutingKey == "" || c.WorkerID == "") {
 		err = fmt.Errorf("invalid relay configuration")
 	}
 	return c, err

@@ -51,15 +51,15 @@ func TestScheduledBatchAcrossSchedulerReplicas(t *testing.T) {
 	for i := range jobIDs {
 		jobIDs[i] = createJob(t, ctx, client, apiURL, "ONCE", &due)
 	}
-	totalAttempts, totalDispatches := 0, 0
+	totalAttempts := 0
 	for _, jobID := range jobIDs {
 		row := waitForRun(t, ctx, db, client, apiURL, jobID)
 		if row.TriggerSource != "SCHEDULED" || row.Status != "SUCCEEDED" || row.AttemptCount != 1 {
 			t.Fatalf("scheduled run state: %+v", row)
 		}
-		status, source, outbox, attempts, retry, events := inspectRun(t, ctx, db, row.ID)
-		if status != "SUCCEEDED" || source != "SCHEDULED" || outbox != "PUBLISHED" || attempts != 1 || retry != 13 || events != 1 {
-			t.Fatalf("scheduled snapshot status=%s source=%s outbox=%s attempts=%d retry=%d events=%d", status, source, outbox, attempts, retry, events)
+		status, source, attempts, retry, remainingOutbox := inspectRun(t, ctx, db, row.ID)
+		if status != "SUCCEEDED" || source != "SCHEDULED" || remainingOutbox != 0 || attempts != 1 || retry != 13 {
+			t.Fatalf("scheduled snapshot status=%s source=%s remaining_outbox=%d attempts=%d retry=%d", status, source, remainingOutbox, attempts, retry)
 		}
 		var occurrences int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM job_runs WHERE job_id=$1 AND trigger_source='SCHEDULED'`, jobID).Scan(&occurrences); err != nil {
@@ -69,12 +69,11 @@ func TestScheduledBatchAcrossSchedulerReplicas(t *testing.T) {
 			t.Fatalf("job %s has %d scheduled occurrences, want 1", jobID, occurrences)
 		}
 		totalAttempts += int(attempts)
-		totalDispatches += events
 	}
-	if totalAttempts != jobCount || totalDispatches != jobCount {
-		t.Fatalf("scheduled totals jobs=%d attempts=%d dispatches=%d", jobCount, totalAttempts, totalDispatches)
+	if totalAttempts != jobCount {
+		t.Fatalf("scheduled totals jobs=%d attempts=%d", jobCount, totalAttempts)
 	}
-	t.Logf("scheduler_replicas=3 due_jobs=%d unique_runs=%d published_dispatches=%d total_attempts=%d elapsed=%s", jobCount, jobCount, totalDispatches, totalAttempts, time.Since(started).Round(time.Millisecond))
+	t.Logf("scheduler_replicas=3 due_jobs=%d unique_runs=%d total_attempts=%d elapsed=%s", jobCount, jobCount, totalAttempts, time.Since(started).Round(time.Millisecond))
 }
 
 func runPipeline(t *testing.T, scheduleType string) {
@@ -107,9 +106,9 @@ func runPipeline(t *testing.T, scheduleType string) {
 	if completed.TriggerSource != wantSource || completed.AttemptCount != 1 || completed.StartedAt == nil || completed.FinishedAt == nil || string(completed.Result) != "{}" {
 		t.Fatalf("unexpected completed run: %+v result=%s", completed, completed.Result)
 	}
-	status, source, outboxStatus, attempts, retryDelay, dispatches := inspectRun(t, ctx, db, completed.ID)
-	if status != "SUCCEEDED" || source != wantSource || attempts != 1 || retryDelay != 13 || outboxStatus != "PUBLISHED" || dispatches != 1 {
-		t.Fatalf("persisted run status=%s source=%s attempts=%d retry_delay=%d outbox=%s dispatches=%d", status, source, attempts, retryDelay, outboxStatus, dispatches)
+	status, source, attempts, retryDelay, remainingOutbox := inspectRun(t, ctx, db, completed.ID)
+	if status != "SUCCEEDED" || source != wantSource || attempts != 1 || retryDelay != 13 || remainingOutbox != 0 {
+		t.Fatalf("persisted run status=%s source=%s attempts=%d retry_delay=%d remaining_outbox=%d", status, source, attempts, retryDelay, remainingOutbox)
 	}
 	if scheduleType == "ONCE" {
 		var count int
@@ -120,7 +119,7 @@ func runPipeline(t *testing.T, scheduleType string) {
 			t.Fatalf("three schedulers created %d scheduled runs; want 1", count)
 		}
 	}
-	t.Logf("schedule=%s job=%s run=%s status=%s attempts=%d retry_delay_seconds=%d outbox=%s dispatches=%d elapsed=%s", scheduleType, jobID, completed.ID, status, attempts, retryDelay, outboxStatus, dispatches, time.Since(started).Round(time.Millisecond))
+	t.Logf("schedule=%s job=%s run=%s status=%s attempts=%d retry_delay_seconds=%d remaining_outbox=%d elapsed=%s", scheduleType, jobID, completed.ID, status, attempts, retryDelay, remainingOutbox, time.Since(started).Round(time.Millisecond))
 }
 
 func TestParallelRunsUseMultipleWorkers(t *testing.T) {
@@ -187,11 +186,11 @@ func TestParallelRunsUseMultipleWorkers(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 		}
 		elapsed := time.Since(started)
-		var total, published, attemptTotal, runFailures int
+		var total, remainingOutbox, attemptTotal, runFailures int
 		if err := db.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(attempt_count),0),count(*) FILTER(WHERE status IN ('FAILED','CANCELLED')) FROM job_runs WHERE job_id=$1 AND trigger_source='MANUAL'`, jobID).Scan(&total, &attemptTotal, &runFailures); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_events o JOIN job_runs r ON r.id=o.run_id WHERE r.job_id=$1 AND o.status='PUBLISHED'`, jobID).Scan(&published); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_events o JOIN job_runs r ON r.id=o.run_id WHERE r.job_id=$1`, jobID).Scan(&remainingOutbox); err != nil {
 			t.Fatal(err)
 		}
 		if total > want {
@@ -203,7 +202,7 @@ func TestParallelRunsUseMultipleWorkers(t *testing.T) {
 		jobFailures := want - succeeded
 		jobFailureRate := float64(jobFailures) / float64(want)
 		triggerFailureRate := float64(triggerFailures) / float64(want)
-		t.Logf("load_batch=%d submitted_runs=%d succeeded=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% workers=%d peak_running=%d peak_owners=%d elapsed_seconds=%.3f jobs_per_second=%.3f", want, total, succeeded, jobFailures, published, attemptTotal, triggerFailures, 100*jobFailureRate, 100*triggerFailureRate, expectedWorkers, maxRunning, maxOwners, elapsed.Seconds(), float64(succeeded)/elapsed.Seconds())
+		t.Logf("load_batch=%d submitted_runs=%d succeeded=%d failed_or_missing=%d remaining_outbox=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% workers=%d peak_running=%d peak_owners=%d elapsed_seconds=%.3f jobs_per_second=%.3f", want, total, succeeded, jobFailures, remainingOutbox, attemptTotal, triggerFailures, 100*jobFailureRate, 100*triggerFailureRate, expectedWorkers, maxRunning, maxOwners, elapsed.Seconds(), float64(succeeded)/elapsed.Seconds())
 		if jobFailureRate > 0.05 || triggerFailureRate > 0.05 {
 			t.Fatalf("batch=%d exceeded 5%% failure threshold: job failures=%.2f%% trigger errors=%.2f%%", want, 100*jobFailureRate, 100*triggerFailureRate)
 		}
@@ -340,8 +339,11 @@ produce:
 	}
 	drainElapsed := time.Since(drainStarted)
 	totalElapsed := time.Since(started)
-	var published, attemptTotal int
-	if err := db.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(r.attempt_count),0) FROM outbox_events o JOIN job_runs r ON r.id=o.run_id WHERE r.job_id=$1 AND o.status='PUBLISHED'`, jobID).Scan(&published, &attemptTotal); err != nil {
+	var remainingOutbox, attemptTotal int
+	if err := db.QueryRowContext(ctx, `SELECT coalesce(sum(attempt_count),0) FROM job_runs WHERE job_id=$1 AND trigger_source='MANUAL'`, jobID).Scan(&attemptTotal); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM outbox_events o JOIN job_runs r ON r.id=o.run_id WHERE r.job_id=$1`, jobID).Scan(&remainingOutbox); err != nil {
 		t.Fatal(err)
 	}
 
@@ -351,7 +353,7 @@ produce:
 	triggerFailureRate := float64(triggerErrors) / float64(max(sent, 1))
 	offeredRPS := float64(sent) / produceElapsed.Seconds()
 	completedAtCutoffRPS := float64(completedAtCutoff) / produceElapsed.Seconds()
-	t.Logf("target_rps=%d offered=%d submitted_runs=%d completed_during_offer=%d succeeded_total=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% trigger_p50=%s trigger_p95=%s trigger_p99=%s queue_at_cutoff=%d workers=%d peak_running=%d peak_owners=%d produce_seconds=%.3f drain_seconds=%.3f total_seconds=%.3f offered_rps=%.2f completed_during_offer_rps=%.2f completed_jobs_per_second=%.2f", rate, sent, submitted, completedAtCutoff, succeeded, jobFailures, published, attemptTotal, triggerErrors, 100*jobFailureRate, 100*triggerFailureRate, triggerP50, triggerP95, triggerP99, queued, expectedWorkers, maxRunning, maxOwners, produceElapsed.Seconds(), drainElapsed.Seconds(), totalElapsed.Seconds(), offeredRPS, completedAtCutoffRPS, float64(succeeded)/totalElapsed.Seconds())
+	t.Logf("target_rps=%d offered=%d submitted_runs=%d completed_during_offer=%d succeeded_total=%d failed_or_missing=%d remaining_outbox=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% trigger_p50=%s trigger_p95=%s trigger_p99=%s queue_at_cutoff=%d workers=%d peak_running=%d peak_owners=%d produce_seconds=%.3f drain_seconds=%.3f total_seconds=%.3f offered_rps=%.2f completed_during_offer_rps=%.2f completed_jobs_per_second=%.2f", rate, sent, submitted, completedAtCutoff, succeeded, jobFailures, remainingOutbox, attemptTotal, triggerErrors, 100*jobFailureRate, 100*triggerFailureRate, triggerP50, triggerP95, triggerP99, queued, expectedWorkers, maxRunning, maxOwners, produceElapsed.Seconds(), drainElapsed.Seconds(), totalElapsed.Seconds(), offeredRPS, completedAtCutoffRPS, float64(succeeded)/totalElapsed.Seconds())
 	if offeredRPS < float64(rate)*0.95 {
 		t.Fatalf("load generator achieved %.2f requests/s; target was %d/s", offeredRPS, rate)
 	}
@@ -471,12 +473,15 @@ func waitForRun(t *testing.T, ctx context.Context, db *sql.DB, client *http.Clie
 			}
 			if row.Status == "SUCCEEDED" {
 				for {
-					status, _, outbox, _, _, _ := inspectRun(t, ctx, db, row.ID)
-					if outbox == "PUBLISHED" {
+					status, _, _, _, remainingOutbox := inspectRun(t, ctx, db, row.ID)
+					if remainingOutbox == 0 {
 						if status != "SUCCEEDED" {
 							t.Fatalf("run status changed to %s", status)
 						}
 						return row
+					}
+					if err := ctx.Err(); err != nil {
+						t.Fatalf("outbox row for run %s was not deleted after completion: %v", row.ID, err)
 					}
 					time.Sleep(25 * time.Millisecond)
 				}
@@ -485,16 +490,16 @@ func waitForRun(t *testing.T, ctx context.Context, db *sql.DB, client *http.Clie
 		time.Sleep(150 * time.Millisecond)
 	}
 }
-func inspectRun(t *testing.T, ctx context.Context, db *sql.DB, runID string) (string, string, string, int32, int32, int) {
+func inspectRun(t *testing.T, ctx context.Context, db *sql.DB, runID string) (string, string, int32, int32, int) {
 	t.Helper()
-	var status, source, outbox string
+	var status, source string
 	var attempts, retry int32
-	var count int
-	err := db.QueryRowContext(ctx, `SELECT r.status,r.trigger_source,r.attempt_count,r.retry_delay_seconds,o.status,(SELECT count(*) FROM outbox_events WHERE run_id=r.id) FROM job_runs r JOIN outbox_events o ON o.run_id=r.id WHERE r.id=$1`, runID).Scan(&status, &source, &attempts, &retry, &outbox, &count)
+	var remainingOutbox int
+	err := db.QueryRowContext(ctx, `SELECT r.status,r.trigger_source,r.attempt_count,r.retry_delay_seconds,(SELECT count(*) FROM outbox_events WHERE run_id=r.id) FROM job_runs r WHERE r.id=$1`, runID).Scan(&status, &source, &attempts, &retry, &remainingOutbox)
 	if err != nil {
 		t.Fatalf("inspect run %s: %v", runID, err)
 	}
-	return status, source, outbox, attempts, retry, count
+	return status, source, attempts, retry, remainingOutbox
 }
 func request(t *testing.T, ctx context.Context, client *http.Client, method, url string, body []byte, key string) *http.Response {
 	t.Helper()

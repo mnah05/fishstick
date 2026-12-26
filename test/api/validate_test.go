@@ -3,7 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"errors"
-	"github.com/fishstick/internal/api"
+	"github.com/fishstick/internal/model/validation"
 	"reflect"
 	"testing"
 
@@ -19,7 +19,7 @@ func TestValidateValid(t *testing.T) {
 	t.Parallel()
 	request := validationRequest{Email: "person@example.com", Age: 18}
 	for _, value := range []any{request, &request} {
-		if err := api.Validate(value); err != nil {
+		if err := validation.Validate(value); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -27,12 +27,12 @@ func TestValidateValid(t *testing.T) {
 
 func TestValidateFieldErrors(t *testing.T) {
 	t.Parallel()
-	err := api.Validate(validationRequest{Email: "invalid", Age: 17})
-	var fields api.ValidationErrors
+	err := validation.Validate(validationRequest{Email: "invalid", Age: 17})
+	var fields validation.ValidationErrors
 	if !errors.As(err, &fields) {
-		t.Fatalf("expected api.ValidationErrors, got %v", err)
+		t.Fatalf("expected validation.ValidationErrors, got %v", err)
 	}
-	want := api.ValidationErrors{
+	want := validation.ValidationErrors{
 		{Field: "email_address", Rule: "email"},
 		{Field: "age", Rule: "gte", Param: "18"},
 	}
@@ -56,9 +56,9 @@ func TestValidateNestedJSONPaths(t *testing.T) {
 	request := struct {
 		Items []item `json:"items" validate:"dive"`
 	}{Items: []item{{}}}
-	var fields api.ValidationErrors
-	if err := api.Validate(request); !errors.As(err, &fields) {
-		t.Fatalf("expected api.ValidationErrors, got %v", err)
+	var fields validation.ValidationErrors
+	if err := validation.Validate(request); !errors.As(err, &fields) {
+		t.Fatalf("expected validation.ValidationErrors, got %v", err)
 	}
 	if len(fields) != 1 || fields[0].Field != "items[0].display_name" {
 		t.Fatalf("unexpected nested fields: %#v", fields)
@@ -68,12 +68,12 @@ func TestValidateNestedJSONPaths(t *testing.T) {
 func TestValidateInvalidInput(t *testing.T) {
 	t.Parallel()
 	for _, value := range []any{nil, (*validationRequest)(nil), "not a struct"} {
-		err := api.Validate(value)
+		err := validation.Validate(value)
 		var invalid *validator.InvalidValidationError
 		if !errors.As(err, &invalid) {
 			t.Fatalf("expected InvalidValidationError for %T, got %v", value, err)
 		}
-		var fields api.ValidationErrors
+		var fields validation.ValidationErrors
 		if errors.As(err, &fields) {
 			t.Fatalf("programming error misclassified as request error: %v", err)
 		}

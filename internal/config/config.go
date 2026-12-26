@@ -40,28 +40,71 @@ type PollingConfig struct {
 type SchedulerConfig PollingConfig
 type WatcherConfig PollingConfig
 
-type RelayConfig struct {
-	Interval      time.Duration `koanf:"interval"`
-	BatchSize     int           `koanf:"batch_size"`
-	LockTTL       time.Duration `koanf:"lock_ttl"`
-	ShutdownGrace time.Duration `koanf:"shutdown_grace"`
-	RabbitURL     string        `koanf:"rabbit_url"`
-	Exchange      string        `koanf:"exchange"`
-	Queue         string        `koanf:"queue"`
-	RoutingKey    string        `koanf:"routing_key"`
-	WorkerID      string        `koanf:"worker_id"`
-}
 type WorkerConfig struct {
 	LeaseDuration     time.Duration `koanf:"lease_duration"`
 	HeartbeatInterval time.Duration `koanf:"heartbeat_interval"`
 	ShutdownGrace     time.Duration `koanf:"shutdown_grace"`
 	StubDelay         time.Duration `koanf:"stub_delay"`
-	RabbitURL         string        `koanf:"rabbit_url"`
-	Exchange          string        `koanf:"exchange"`
-	Queue             string        `koanf:"queue"`
-	RoutingKey        string        `koanf:"routing_key"`
-	Prefetch          int           `koanf:"prefetch"`
 	WorkerID          string        `koanf:"worker_id"`
+}
+
+// APIConfig holds HTTP server settings for the API process.
+type APIConfig struct {
+	ListenAddress     string        `koanf:"listen_address"`
+	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
+	ReadTimeout       time.Duration `koanf:"read_timeout"`
+	WriteTimeout      time.Duration `koanf:"write_timeout"`
+	IdleTimeout       time.Duration `koanf:"idle_timeout"`
+	ShutdownGrace     time.Duration `koanf:"shutdown_grace"`
+}
+
+var apiDefaultValues = map[string]any{
+	"listen_address":      ":8080",
+	"read_header_timeout": "5s",
+	"read_timeout":        "10s",
+	"write_timeout":       "10s",
+	"idle_timeout":        "60s",
+	"shutdown_grace":      "10s",
+}
+
+// NewAPIConfig loads API defaults and overrides them with API_* environment
+// variables through Koanf.
+func NewAPIConfig() (*APIConfig, error) {
+	cfg := &APIConfig{}
+	err := loadProcessConfig("API_", apiDefaultValues, cfg)
+	if err == nil {
+		err = cfg.Validate()
+	}
+	if err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// Validate also checks API configurations constructed directly by callers.
+func (c *APIConfig) Validate() error {
+	if c == nil {
+		return fmt.Errorf("api configuration is required")
+	}
+	if strings.TrimSpace(c.ListenAddress) == "" {
+		return fmt.Errorf("API_LISTEN_ADDRESS must not be empty")
+	}
+	if c.ReadHeaderTimeout <= 0 {
+		return fmt.Errorf("API_READ_HEADER_TIMEOUT must be positive")
+	}
+	if c.ReadTimeout <= 0 {
+		return fmt.Errorf("API_READ_TIMEOUT must be positive")
+	}
+	if c.WriteTimeout <= 0 {
+		return fmt.Errorf("API_WRITE_TIMEOUT must be positive")
+	}
+	if c.IdleTimeout <= 0 {
+		return fmt.Errorf("API_IDLE_TIMEOUT must be positive")
+	}
+	if c.ShutdownGrace <= 0 {
+		return fmt.Errorf("API_SHUTDOWN_GRACE must be positive")
+	}
+	return nil
 }
 
 func loadProcessConfig(prefix string, defaults map[string]any, out any) error {
@@ -90,44 +133,17 @@ func loadConfig(prefix string, transformKey, environmentName func(string) string
 	return nil
 }
 
-func rabbitDefaults() map[string]any {
-	return map[string]any{
-		"rabbit_url":  "amqp://fishstick:fishstick@localhost:5672/",
-		"exchange":    "fishstick",
-		"queue":       "fishstick.worker",
-		"routing_key": "job.dispatch",
-	}
-}
-
-func NewRelayConfig() (*RelayConfig, error) {
-	c := &RelayConfig{}
-	defaults := rabbitDefaults()
-	defaults["interval"] = "1s"
-	defaults["batch_size"] = 100
-	defaults["lock_ttl"] = "30s"
-	defaults["shutdown_grace"] = "10s"
-	defaults["worker_id"] = "relay-1"
-	err := loadProcessConfig("RELAY_", defaults, c)
-	if err == nil && (c.LockTTL < time.Second || c.LockTTL/time.Second > math.MaxInt32) {
-		return c, fmt.Errorf("RELAY_LOCK_TTL must be between 1 and %d whole seconds", math.MaxInt32)
-	}
-	if err == nil && (c.Interval <= 0 || c.BatchSize <= 0 || c.ShutdownGrace <= 0 || c.Exchange == "" || c.Queue == "" || c.RoutingKey == "" || c.WorkerID == "") {
-		err = fmt.Errorf("invalid relay configuration")
-	}
-	return c, err
-}
-
 func NewWorkerConfig() (*WorkerConfig, error) {
 	c := &WorkerConfig{}
-	defaults := rabbitDefaults()
-	defaults["lease_duration"] = "60s"
-	defaults["heartbeat_interval"] = "15s"
-	defaults["shutdown_grace"] = "30s"
-	defaults["stub_delay"] = "0s"
-	defaults["prefetch"] = 1
-	defaults["worker_id"] = "worker-1"
+	defaults := map[string]any{
+		"lease_duration":     "60s",
+		"heartbeat_interval": "15s",
+		"shutdown_grace":     "30s",
+		"stub_delay":         "0s",
+		"worker_id":          "worker-1",
+	}
 	err := loadProcessConfig("WORKER_", defaults, c)
-	if err == nil && (c.LeaseDuration <= 0 || c.HeartbeatInterval <= 0 || c.HeartbeatInterval >= c.LeaseDuration || c.ShutdownGrace <= 0 || c.StubDelay < 0 || c.Queue == "" || c.Exchange == "" || c.RoutingKey == "" || c.Prefetch <= 0 || c.WorkerID == "") {
+	if err == nil && (c.LeaseDuration <= 0 || c.HeartbeatInterval <= 0 || c.HeartbeatInterval >= c.LeaseDuration || c.ShutdownGrace <= 0 || c.StubDelay < 0 || c.WorkerID == "") {
 		err = fmt.Errorf("invalid worker configuration")
 	}
 	return c, err
@@ -222,7 +238,7 @@ func validatePollConfig(prefix string, interval time.Duration, batchSize int, sh
 // NewServiceConfig applies process-specific pool limits over shared defaults.
 func NewServiceConfig(service string) (*Config, error) {
 	switch service {
-	case "api", "scheduler", "watcher", "relay", "worker":
+	case "api", "scheduler", "watcher", "worker":
 	default:
 		return nil, fmt.Errorf("unknown database service %q", service)
 	}

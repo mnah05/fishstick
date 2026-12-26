@@ -7,8 +7,8 @@ export `DATABASE_URL` and apply migrations. In the same shell, run
 The API checks database connectivity before serving requests. Set
 [API pool limits](../../internal/config/README.md#per-service-overrides)
 before startup. The request deadline includes time waiting for a connection.
-The HTTP write timeout is 10 seconds, so increasing the database deadline
-alone cannot extend the response window.
+The HTTP write timeout defaults to 10 seconds (`API_WRITE_TIMEOUT`), so
+increasing the database deadline alone cannot extend the response window.
 
 ## Try the API
 
@@ -48,15 +48,16 @@ curl -i -X POST 'http://localhost:8080/v1/job/trigger/<job-id>' \
 ```
 
 Returns `202` with the queued run. Repeat the same key for the same job to get
-that run again; use a new key for another execution. Both the run and its pending
-outbox event are committed together. Start `cmd/relay` and `cmd/worker` with
-RabbitMQ configuration to publish and execute the queued run. Run `cmd/watcher`
-as part of the pipeline to recover worker leases that expire without a
-redelivered message.
+that run again. Use a new key for another execution. The run and its
+`outbox_events` dispatch row commit in the same transaction. Start `cmd/worker`
+and `cmd/watcher` with the same database configuration to execute work and
+recover expired leases.
 
-Full route list: [internal/api/README.md](../../internal/api/README.md).
+Full route list: [internal/router/README.md](../../internal/router/README.md).
 
-The server listens on `:8080` and has no authentication. On SIGINT/SIGTERM it
-stops accepting new work (new requests get `503`) and drains in-flight requests,
-including their database transactions, for up to ten seconds before closing the
-pool. A second signal exits immediately.
+The server defaults to `:8080` (configurable via `API_*` settings in
+[internal/config/README.md](../../internal/config/README.md#api-server)) and has
+no authentication. On SIGINT/SIGTERM it stops accepting new work (new requests
+get `503`) and drains in-flight requests, including their database transactions,
+for up to `API_SHUTDOWN_GRACE` (default `10s`) before closing the pool. A second
+signal exits immediately.

@@ -56,6 +56,23 @@ func logLockErrors(logger *slog.Logger, next pgconn.PgErrorHandler) pgconn.PgErr
 // NewPostgres returns a shared connection pool after checking connectivity.
 // The caller owns the pool and must close it during application shutdown.
 func NewPostgres(ctx context.Context, cfg *config.Config) (*sql.DB, error) {
+	db, err := OpenPostgres(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, cfg.DatabaseConnectTimeout)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping postgres: %w", err)
+	}
+
+	return db, nil
+}
+
+// OpenPostgres configures a pool without dialing. Workers can retry first
+// contact and later connection failures in the same polling loop.
+func OpenPostgres(cfg *config.Config) (*sql.DB, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("postgres configuration: %w", err)
 	}
@@ -80,13 +97,5 @@ func NewPostgres(ctx context.Context, cfg *config.Config) (*sql.DB, error) {
 	db.SetMaxIdleConns(cfg.DatabaseMaxIdleConns)
 	db.SetConnMaxLifetime(cfg.DatabaseConnMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.DatabaseConnMaxIdleTime)
-
-	pingCtx, cancel := context.WithTimeout(ctx, cfg.DatabaseConnectTimeout)
-	defer cancel()
-	if err := db.PingContext(pingCtx); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("ping postgres: %w", err)
-	}
-
 	return db, nil
 }

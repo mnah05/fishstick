@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fishstick/internal/api"
 	"github.com/fishstick/internal/database/sqlc"
+	"github.com/fishstick/internal/model/job"
+	"github.com/fishstick/internal/model/run"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
@@ -59,7 +61,7 @@ func jobRequest(router http.Handler, method, path, body string) *httptest.Respon
 
 func TestListJobsPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	empty := jobRequest(router, "GET", "/v1/job/list", "")
 	if empty.Code != 200 || !strings.Contains(empty.Body.String(), `"data":[]`) {
 		t.Fatalf("empty list: %d %s", empty.Code, empty.Body.String())
@@ -86,7 +88,7 @@ func TestListJobsPostgresIntegration(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("page %d: %d %s", page, rec.Code, rec.Body.String())
 		}
-		var result api.ListJobsResponse
+		var result job.ListJobsResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +131,7 @@ func TestListJobsPostgresIntegration(t *testing.T) {
 
 func TestUpdateJobStatesPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	for _, status := range []string{"", "QUEUED", "RETRY_WAIT", "SUCCEEDED", "FAILED", "CANCELLED", "RUNNING", "CANCEL_REQUESTED"} {
 		t.Run("state_"+status, func(t *testing.T) {
 			id := insertTestJob(t, db)
@@ -164,7 +166,7 @@ func TestUpdateJobStatesPostgresIntegration(t *testing.T) {
 				if after.Name != "updated" || after.EventType != "new.event" || after.TimeoutSeconds != 60 || after.MaxAttempts != 7 {
 					t.Fatalf("update not persisted: %+v", after)
 				}
-				var response api.JobResponse
+				var response job.JobResponse
 				if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 					t.Fatal(err)
 				}
@@ -189,7 +191,7 @@ func TestUpdateJobStatesPostgresIntegration(t *testing.T) {
 
 func TestUpdateRollbackPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	path := "/v1/job/update/" + id.String()
 	if rec := jobRequest(router, "POST", path, `{"schedule_type":"ONCE"}`); rec.Code != 400 {
@@ -253,7 +255,7 @@ func receiveResponse(t *testing.T, ch <-chan *httptest.ResponseRecorder, want in
 
 func TestConcurrentUpdatesPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	tx := holdJobLock(t, db, id)
 	results := make(chan *httptest.ResponseRecorder, 2)
@@ -277,7 +279,7 @@ func TestConcurrentUpdatesPostgresIntegration(t *testing.T) {
 
 func TestConcurrentUpdateTriggerPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	tx := holdJobLock(t, db, id)
 	updates := make(chan *httptest.ResponseRecorder, 1)
@@ -298,7 +300,7 @@ func TestConcurrentUpdateTriggerPostgresIntegration(t *testing.T) {
 	}
 	receiveResponse(t, updates, 200)
 	rec := receiveResponse(t, triggers, 202)
-	var run api.RunResponse
+	var run run.RunResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +326,7 @@ func TestConcurrentUpdateTriggerPostgresIntegration(t *testing.T) {
 
 func TestUpdateSeesWorkerClaimPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	runID := insertTestRun(t, db, id, "QUEUED")
 	// Simulate worker claim: lock job row then transition with an active lease (required for JOB_BUSY).
@@ -364,7 +366,7 @@ func TestUpdateSeesWorkerClaimPostgresIntegration(t *testing.T) {
 
 func TestListJobsJobWithNoRunsPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	rec := jobRequest(router, "GET", "/v1/job/list?limit=10", "")
 	if rec.Code != 200 {
@@ -389,7 +391,7 @@ func TestListJobsJobWithNoRunsPostgresIntegration(t *testing.T) {
 
 func TestUpdateAllowedWhenRunLeaseExpiredPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	runID := insertTestRun(t, db, id, "RUNNING")
 	setRunLease(t, db, runID, time.Now().Add(-time.Hour))
@@ -410,7 +412,7 @@ func TestUpdateAllowedWhenRunLeaseMissingPostgresIntegration(t *testing.T) {
 	for _, status := range []string{"RUNNING", "CANCEL_REQUESTED"} {
 		t.Run(status, func(t *testing.T) {
 			db := newIntegrationDB(t)
-			router := api.NewTestRouter(db)
+			router := router.NewTest(router.Deps{DB: db})
 			id := insertTestJob(t, db)
 			// A missing lease is expired for claim, watcher recovery, and the busy check.
 			insertTestRun(t, db, id, status)
@@ -431,7 +433,7 @@ func TestUpdateAllowedWhenRunLeaseMissingPostgresIntegration(t *testing.T) {
 
 func TestClaimThenUpdateConflictPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	runID := insertTestRun(t, db, id, "QUEUED")
 
@@ -472,7 +474,7 @@ func TestClaimThenUpdateConflictPostgresIntegration(t *testing.T) {
 
 func TestUpdateThenClaimPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := insertTestJob(t, db)
 	runID := insertTestRun(t, db, id, "QUEUED")
 

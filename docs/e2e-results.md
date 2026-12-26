@@ -1,16 +1,45 @@
 # End-to-end run results
 
+## Pure PostgreSQL queue fleet run — 2026-12-27
+
+Verified the pure PostgreSQL `outbox_events` queue (`FOR UPDATE SKIP LOCKED`,
+claim before `HandleDispatch`, delete on `nil` return — no relay, no Redis, no
+RabbitMQ, no PGMQ extension required) against local PostgreSQL 16 migrated to
+version 5.
+
+### Setup
+
+- 1 API (`:8080`), 3 workers (`worker-1` `0s`, `worker-2` `100ms`, `worker-3` `100ms`)
+- 2 schedulers (`:8081` `5s`, `:8083` `1s`), 1 lease watcher (`:8082`)
+- PostgreSQL integration suite: `TEST_DATABASE_URL=... TEST_REQUIRE_DATABASE=true go test -race -count=1 ./...` — **PASS** across all 8 test packages.
+
+### Results
+
+| Scenario | Result |
+| --- | ---: |
+| Live manual smoke test | `201` create → `202 QUEUED` → `200 SUCCEEDED` (1 attempt) |
+| Concurrent manual burst (10 threads) | `30/30` triggered (`202`) in `0.11s` → `30/30 SUCCEEDED` |
+| Idempotency race (5 concurrent calls, same key) | `1` unique run (`01a2b3b7-e60b-7b10-b88b-7efe79360115`) |
+| 2-scheduler race on `ONCE` job | `1` `SCHEDULED` run → `SUCCEEDED`, `next_run_at = null` |
+| Terminal cancel guard | `409 RUN_ALREADY_TERMINAL` |
+| Total `job_runs` | `33` `SUCCEEDED` (`32` `MANUAL`, `1` `SCHEDULED`), all `attempt_count = 1`, `fencing_token = 1` |
+| Remaining `outbox_events` | `0` |
+| `dead_letter_jobs` | `0` |
+
+---
+
+## Historical throughput run — 2026-11-16 (UTC)
+
 The recorded throughput run predates the lease watcher. The current E2E Compose
 stack also starts `cmd/watcher`; the recorded run did not measure expired-lease
 recovery.
 
-Run date: 2026-11-16 (UTC)
-
 ## Setup
 
 - 3 scheduler containers, each polling every 100 ms with batch size 1.
-- 9 worker containers connected to the same RabbitMQ queue.
-- 1 relay, isolated PostgreSQL database, and isolated RabbitMQ broker.
+- 9 worker containers connected to the same message queue.
+- 1 relay, isolated PostgreSQL database, and isolated message broker.
+- This run predates the move to PostgreSQL queues (PGMQ).
 - The worker's development handler waited 2 seconds so concurrent ownership
   could be measured in PostgreSQL.
 - The test container ran the complete Go suite with `go test -count=1 -v ./...`
@@ -157,8 +186,8 @@ now reads the job, inserts the run, and inserts its dispatch event in one SQL
 statement. The API no longer performs a preliminary idempotency lookup on
 successful requests.
 
-Both sides used one API, nine workers, PostgreSQL, RabbitMQ, a 50 ms worker
-handler, and a one-second offer at 2,000 triggers per second. The E2E test
+Both sides used one API, nine workers, PostgreSQL, the message broker in use at
+the time, a 50 ms worker handler, and a one-second offer at 2,000 triggers per second. The E2E test
 measured the time from `client.Do` until it received response headers. It
 checked that every accepted run succeeded and its dispatch was published.
 

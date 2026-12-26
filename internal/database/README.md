@@ -27,8 +27,8 @@ Multiply each service’s open cap by its peak replica count, then add the
 results. Include overlapping replicas during deployments. Leave room under
 `max_connections` for reserved slots, migrations, other clients and maintenance.
 
-With one replica of each service, the default ceiling is **5 × 25 = 125**
-connections. Scaling the worker to five replicas raises it to **9 × 25 = 225**.
+With one replica of each service, the default ceiling is **4 × 25 = 100**
+connections. Scaling the worker to five replicas raises it to **8 × 25 = 200**.
 These are ceilings. Pools open connections on demand, and idle connections
 count toward the cap. An open limit of zero removes the cap.
 
@@ -54,7 +54,6 @@ units of work in each process.
 | API | Request context, including connection acquisition and transaction work |
 | Scheduler | One poll transaction across the due batch, including savepoints |
 | Watcher | One scan, then a fresh deadline for each recovery transaction |
-| Relay | Separate claim, release and completion calls. Broker confirmation happens outside the transaction |
 | Worker | Separate lookups, claims, heartbeats and finalization. The handler uses the run’s own timeout |
 
 PostgreSQL applies `statement_timeout` per statement and `lock_timeout` per

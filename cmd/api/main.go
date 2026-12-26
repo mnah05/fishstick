@@ -1,18 +1,18 @@
-// Command api wires configuration, PostgreSQL, sqlc, and Echo into one HTTP server.
+// Command api wires configuration, PostgreSQL, and the HTTP router into one server.
 //
 // Flow:
 //
-//	config.NewServiceConfig("api") → DATABASE_* env + defaults
-//	database.NewPostgres() → *sql.DB pool (pgx via database/sql), ping on startup
-//	sqlc.New(db) → generated Queries (HealthCheck runs SELECT 1)
-//	api.NewRouter(db) → Echo; GET /v1/health/db calls queries.HealthCheck per request
-//	http.Server.ListenAndServe → graceful shutdown on SIGINT/SIGTERM, then db.Close()
+//  1. config.NewServiceConfig("api") and config.NewAPIConfig() → DATABASE_*/API_* env + defaults
+//  2. database.NewPostgres() → *sql.DB pool (pgx via database/sql), ping on startup
+//  3. router.New(router.Deps{DB: db, TxTimeout: cfg.DatabaseTxTimeout})
+//  4. newHTTPServer() → http.Server with timeouts and shutdown drain guard
+//  5. ListenAndServe → graceful shutdown on SIGINT/SIGTERM, then db.Close()
 //
 // Shutdown:
 //
 //	On SIGINT/SIGTERM the server stops claiming new work (new requests receive
 //	503 and the listener closes), then waits for in-flight handlers—and the
-//	transactions they own—to finish for up to shutdownGracePeriod. The database
+//	transactions they own—to finish for up to apiCfg.ShutdownGrace. The database
 //	pool is closed only after the HTTP server has drained.
 package main
 
@@ -26,20 +26,11 @@ import (
 	"os/signal"
 	"sync/atomic"
 	"syscall"
-	"time"
 
-	"github.com/fishstick/internal/api"
 	"github.com/fishstick/internal/config"
 	"github.com/fishstick/internal/database"
 	"github.com/fishstick/internal/database/sqlc"
-)
-
-const (
-	listenAddress = ":8080"
-
-	// shutdownGracePeriod bounds how long the server waits for in-flight
-	// requests and their database transactions after a termination signal.
-	shutdownGracePeriod = 10 * time.Second
+	"github.com/fishstick/internal/router"
 )
 
 func main() {
@@ -56,11 +47,17 @@ func run() error {
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// 1. Load configuration.
 	cfg, err := config.NewServiceConfig("api")
 	if err != nil {
 		return err
 	}
+	apiCfg, err := config.NewAPIConfig()
+	if err != nil {
+		return err
+	}
 
+	// 2. Connect to PostgreSQL.
 	db, err := database.NewPostgres(signalCtx, cfg)
 	if err != nil {
 		return err
@@ -68,10 +65,15 @@ func run() error {
 	// Registered before the server so the pool outlives request draining.
 	defer db.Close()
 
-	queries := sqlc.New(db)
+	// 3. Build the HTTP router.
+	routes := router.New(router.Deps{
+		DB:        db,
+		TxTimeout: cfg.DatabaseTxTimeout,
+	})
 
+	// 4. Verify the database query path before opening the listener.
 	queryCtx, cancelQuery := context.WithTimeout(signalCtx, cfg.DatabaseConnectTimeout)
-	healthy, err := queries.HealthCheck(queryCtx)
+	healthy, err := sqlc.New(db).HealthCheck(queryCtx)
 	cancelQuery()
 	if err != nil {
 		return fmt.Errorf("startup database query: %w", err)
@@ -81,25 +83,9 @@ func run() error {
 	}
 	slog.Info("PostgreSQL connected; sqlc health query succeeded")
 
-	router := api.NewRouterWithTxTimeout(db, cfg.DatabaseTxTimeout)
+	// 5. Build and start the HTTP server.
 	var draining atomic.Bool
-	server := &http.Server{
-		Addr: listenAddress,
-		// Reject work that arrives after shutdown has begun. Requests already
-		// past this check are in flight and are allowed to finish below.
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if draining.Load() {
-				w.Header().Set("Connection", "close")
-				http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
-				return
-			}
-			router.ServeHTTP(w, r)
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	server := newHTTPServer(routes, apiCfg, &draining)
 
 	serverErrors := make(chan error, 1)
 	go func() {
@@ -107,6 +93,7 @@ func run() error {
 		serverErrors <- server.ListenAndServe()
 	}()
 
+	// 6. Wait for a server error or termination signal, then drain in-flight requests.
 	select {
 	case err := <-serverErrors:
 		if !errors.Is(err, http.ErrServerClosed) {
@@ -119,12 +106,36 @@ func run() error {
 		stop()
 		draining.Store(true)
 		slog.Info("shutdown requested; refusing new work and draining in-flight requests",
-			"grace_period", shutdownGracePeriod)
+			"grace_period", apiCfg.ShutdownGrace)
 	}
 
+	return shutdownHTTPServer(server, apiCfg)
+}
+
+func newHTTPServer(routes http.Handler, apiCfg *config.APIConfig, draining *atomic.Bool) *http.Server {
+	return &http.Server{
+		Addr: apiCfg.ListenAddress,
+		// Reject work that arrives after shutdown has begun. Requests already
+		// past this check are in flight and are allowed to finish below.
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if draining.Load() {
+				w.Header().Set("Connection", "close")
+				http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
+				return
+			}
+			routes.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: apiCfg.ReadHeaderTimeout,
+		ReadTimeout:       apiCfg.ReadTimeout,
+		WriteTimeout:      apiCfg.WriteTimeout,
+		IdleTimeout:       apiCfg.IdleTimeout,
+	}
+}
+
+func shutdownHTTPServer(server *http.Server, apiCfg *config.APIConfig) error {
 	// Shutdown closes the listener immediately, so no new work is claimed, and
 	// then blocks until active handlers—and their transactions—have returned.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGracePeriod)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), apiCfg.ShutdownGrace)
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		// The grace period expired. Force connections closed so a stuck client

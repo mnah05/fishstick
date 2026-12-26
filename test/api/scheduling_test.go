@@ -1,10 +1,11 @@
 package api_test
 
 import (
-	"github.com/fishstick/internal/api"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fishstick/internal/model/job"
 )
 
 func TestValidateSchedule(t *testing.T) {
@@ -15,40 +16,40 @@ func TestValidateSchedule(t *testing.T) {
 
 	for _, test := range []struct {
 		name    string
-		req     api.CreateJobRequest
+		req     job.CreateJobPayload
 		wantErr string
 	}{
 		{
 			name: "manual ok",
-			req:  api.CreateJobRequest{ScheduleType: api.ScheduleManual},
+			req:  job.CreateJobPayload{ScheduleType: job.ScheduleManual},
 		},
 		{
 			name:    "manual rejects scheduled_at",
-			req:     api.CreateJobRequest{ScheduleType: api.ScheduleManual, ScheduledAt: &future},
+			req:     job.CreateJobPayload{ScheduleType: job.ScheduleManual, ScheduledAt: &future},
 			wantErr: "scheduled_at must be omitted",
 		},
 		{
 			name: "once ok",
-			req:  api.CreateJobRequest{ScheduleType: api.ScheduleOnce, ScheduledAt: &future},
+			req:  job.CreateJobPayload{ScheduleType: job.ScheduleOnce, ScheduledAt: &future},
 		},
 		{
 			name:    "once requires future scheduled_at",
-			req:     api.CreateJobRequest{ScheduleType: api.ScheduleOnce, ScheduledAt: &past},
+			req:     job.CreateJobPayload{ScheduleType: job.ScheduleOnce, ScheduledAt: &past},
 			wantErr: "future",
 		},
 		{
 			name: "cron ok with default timezone",
-			req:  api.CreateJobRequest{ScheduleType: api.ScheduleCron, CronExpression: &cron},
+			req:  job.CreateJobPayload{ScheduleType: job.ScheduleCron, CronExpression: &cron},
 		},
 		{
 			name:    "cron requires expression",
-			req:     api.CreateJobRequest{ScheduleType: api.ScheduleCron, Timezone: "America/New_York"},
+			req:     job.CreateJobPayload{ScheduleType: job.ScheduleCron, Timezone: "America/New_York"},
 			wantErr: "cron_expression is required",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := api.ScheduleFromCreate(test.req).NextRun(time.Now())
+			_, err := job.ScheduleFromCreate(test.req).NextRun(time.Now())
 			if test.wantErr == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -64,7 +65,7 @@ func TestValidateSchedule(t *testing.T) {
 
 func TestTimezoneOrDefault(t *testing.T) {
 	t.Parallel()
-	if got := api.TimezoneOrDefault(""); got != api.DefaultTimezone {
-		t.Fatalf("got %q, want %q", got, api.DefaultTimezone)
+	if got := job.TimezoneOrDefault(""); got != job.DefaultTimezone {
+		t.Fatalf("got %q, want %q", got, job.DefaultTimezone)
 	}
 }

@@ -160,7 +160,7 @@ func TestServicePoolLimits(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/fishstick")
 	t.Setenv("DATABASE_MAX_OPEN_CONNS", "15")
 	t.Setenv("DATABASE_MAX_IDLE_CONNS", "2")
-	for _, service := range []string{"api", "scheduler", "watcher", "relay", "worker"} {
+	for _, service := range []string{"api", "scheduler", "watcher", "worker"} {
 		t.Run(service, func(t *testing.T) {
 			prefix := strings.ToUpper(service) + "_DATABASE_"
 			t.Setenv(prefix+"MAX_OPEN_CONNS", "4")

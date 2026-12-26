@@ -2,9 +2,9 @@
 
 This document records the states and transitions currently represented by
 Fishstick. The migrations are authoritative for persisted values. API behavior
-is implemented in `internal/api`. The scheduler in `cmd/schedular` creates
-due occurrences; `cmd/relay` publishes dispatch events; `cmd/worker` owns run
-claims and handler outcomes; and `cmd/watcher` recovers expired worker leases.
+flows through `internal/handler` and `internal/service`. The scheduler in `cmd/schedular` creates
+due occurrences; `cmd/worker` owns run claims and handler outcomes; and
+`cmd/watcher` recovers expired worker leases.
 
 ## Job definitions
 
@@ -23,15 +23,10 @@ null `next_run_at` on `ONCE` only. That null means the one-time occurrence has
 been created and the job will not be selected again. `CRON` still requires
 `next_run_at`. `MANUAL` requires it to remain null.
 
-Create and update validate through `internal/api/schedule.go` and
-`internal/schedule`. A normal update of a scheduled job recomputes
-`next_run_at` from the merged schedule, so an `ONCE` timestamp in the past must
-be changed before the update can succeed. A metadata-only update of an exhausted
-`ONCE` job (null `next_run_at`) preserves that null and does not rearm it.
-Changing `schedule_type`, `scheduled_at`, `cron_expression`, or `timezone` is a
-schedule change: the merged schedule is validated and `next_run_at` recomputed.
-The scheduler is the only writer that stores a null `next_run_at` on an existing
-`ONCE` job.
+Create and update validate through `internal/model/job/schedule.go` and
+`internal/schedule`. Editing unrelated fields of an exhausted `ONCE` job
+preserves the null `next_run_at`. Explicit rescheduling requires a future
+timestamp.
 
 ## Scheduler occurrence
 
@@ -90,7 +85,7 @@ writer.
 
 `SUCCEEDED`, `FAILED`, and `CANCELLED` are terminal. Re-cancelling
 `CANCEL_REQUESTED` is idempotent. Cancelling a terminal run returns conflict.
-The API classification lives in `internal/api/status.go`; `CancelRun` in
+The API classification lives in `internal/service/status.go`; `CancelRun` in
 `internal/database/sqlc/queries/job_runs.sql` applies the corresponding update
 to pre-run and `RUNNING` states. A drift test keeps that map and the
 `CancelRun` guard in sync. Worker completions require the current worker
@@ -110,9 +105,8 @@ worker claim lock order), and rechecks eligibility in the conditional update.
 Attempts remaining move to `RETRY_WAIT`, set `retry_at` from the run's
 snapshotted retry delay, clear the prior worker and lease, and insert the delayed
 `JOB_DISPATCH` outbox row. Exhausted attempts move to `FAILED`, clear the worker
-and lease, and insert the `OPEN` DLQ row. State and side effect commit together;
-the relay later publishes retry dispatches. Expired `CANCEL_REQUESTED` runs
-remain owned by worker cancellation recovery.
+and lease, and insert the `OPEN` DLQ row. State and side effect commit together.
+Expired `CANCEL_REQUESTED` runs remain owned by worker cancellation recovery.
 
 The watcher does not increment attempts: the worker increments
 `attempt_count` when it claims the next execution. Conditional state updates
@@ -143,31 +137,32 @@ must keep the lock through its run status change. This serializes job snapshots
 and edits. The worker uses this protocol before claiming. Claim, watcher
 recovery, and this busy check share the same lease rule.
 
-## Outbox delivery
+## Outbox queue (`outbox_events`)
 
-The schema allows `PENDING`, `INFLIGHT`, and `PUBLISHED`. Manual trigger and
-the scheduler insert `PENDING`; `cmd/relay` claims batches with `SKIP LOCKED`,
-publishes persistent messages with broker confirms, and records success or
-retry with bounded backoff. Expired `INFLIGHT` claims are reclaimable.
+Fishstick uses `outbox_events` directly as its PostgreSQL job queue. Producers
+enqueue `PENDING` `JOB_DISPATCH` rows atomically in the same transaction as the
+run state change:
 
-```text
-PENDING -> INFLIGHT -> PUBLISHED
-              |
-              +-> PENDING (publish failure, with backoff)
-INFLIGHT (expired lock) -> INFLIGHT (reclaimed by another relay)
-```
+- Manual triggers insert the run and dispatch row together via
+  `ManualJobRunWithOutbox`.
+- `cmd/schedular` inserts the scheduled run (`CreateScheduledRun`) and its
+  dispatch row (`CreateScheduledDispatchOutbox`) in the same savepoint.
+- `cmd/worker` retry finalization and `cmd/watcher` expired-run recovery insert
+  a delayed dispatch row (`InsertRetryDispatch`, `available_at = retry_at`) in
+  the same transaction that moves the run to `RETRY_WAIT`.
 
-`PUBLISHED` is terminal. There is no terminal failure state: `publish_attempts`
-has no ceiling, so a row that can never publish retries indefinitely at the
-five-minute backoff cap and has no dead-letter equivalent. Operators diagnose
-it through `last_error`.
+`cmd/worker` polls `outbox_events` using `ClaimNextDispatch`
+(`FOR UPDATE SKIP LOCKED`), transitioning a due `JOB_DISPATCH` row to `INFLIGHT`
+with `locked_by = workerID` and a 30-second visibility timeout (`locked_until`).
+The worker executes `HandleDispatch` and deletes the row (`DeleteOutboxEvent`)
+only after `HandleDispatch` returns without error. If a worker crashes or fails
+mid-flight, the row stays `INFLIGHT` until `locked_until` expires and another
+worker reclaims it (protected by `fencing_token`).
 
-The relay exits if RabbitMQ is unavailable at startup. Once a session has
-started, broker disconnects and channel closes trigger automatic reconnect with
-jittered exponential backoff (first wait 250–500 ms, capped at 10 s), topology redeclaration, and fresh
-publisher confirms on the new channel; old-channel confirmations are discarded.
-`RELAY_LOCK_TTL` is truncated to whole seconds (1 through 2147483647), and
-expired `INFLIGHT` locks remain reclaimable.
+The schema also allows `PUBLISHED`, though the pure PostgreSQL queue deletes
+handled dispatch rows rather than marking them published. There is no terminal
+failure state for queue rows: `publish_attempts` has no ceiling and there is no
+queue-level dead-letter equivalent.
 
 
 ## Dead-letter resolution

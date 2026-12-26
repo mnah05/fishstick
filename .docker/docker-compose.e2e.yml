@@ -1,17 +1,4 @@
 services:
-  rabbitmq-e2e:
-    image: rabbitmq:4-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: fishstick
-      RABBITMQ_DEFAULT_PASS: fishstick
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-    profiles: [e2e]
-
   migrate:
     image: fishstick/e2e:local
     build:
@@ -70,28 +57,6 @@ services:
       retries: 30
       start_period: 5s
 
-  relay:
-    image: fishstick/e2e:local
-    build:
-      context: ..
-      dockerfile: .docker/Dockerfile
-      target: runtime
-    command: ["/app/relay"]
-    environment:
-      DATABASE_URL: postgres://postgres:postgres@postgres:5432/fishstick?sslmode=disable
-      RELAY_INTERVAL: 100ms
-      RELAY_BATCH_SIZE: 25
-      RELAY_LOCK_TTL: 30s
-      RELAY_RABBIT_URL: amqp://fishstick:fishstick@rabbitmq-e2e:5672/
-      RELAY_QUEUE: fishstick.worker
-      RELAY_WORKER_ID: e2e-relay
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      rabbitmq-e2e:
-        condition: service_healthy
-    profiles: [e2e]
-
   worker:
     image: fishstick/e2e:local
     build:
@@ -101,8 +66,6 @@ services:
     command: ["/app/worker"]
     environment:
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/fishstick?sslmode=disable
-      WORKER_RABBIT_URL: amqp://fishstick:fishstick@rabbitmq-e2e:5672/
-      WORKER_QUEUE: fishstick.worker
       WORKER_WORKER_ID: e2e-worker
       WORKER_HEARTBEAT_INTERVAL: 2s
       WORKER_LEASE_DURATION: 10s
@@ -110,8 +73,6 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
-      rabbitmq-e2e:
-        condition: service_healthy
     profiles: [e2e]
 
   watcher:
@@ -151,9 +112,6 @@ services:
       E2E_TARGET_RPS: "${E2E_TARGET_RPS:-}"
       E2E_RATE_DURATION: "${E2E_RATE_DURATION:-10s}"
       E2E_EXPECTED_WORKERS: "9"
-      RABBITMQ_MANAGEMENT_URL: http://rabbitmq-e2e:15672
-      RABBITMQ_USER: fishstick
-      RABBITMQ_PASSWORD: fishstick
       TEST_DATABASE_URL: postgres://postgres:postgres@postgres:5432/fishstick?sslmode=disable
       TEST_REQUIRE_DATABASE: "1"
     depends_on:
@@ -161,8 +119,6 @@ services:
         condition: service_healthy
       schedular:
         condition: service_healthy
-      relay:
-        condition: service_started
       worker:
         condition: service_started
       watcher:

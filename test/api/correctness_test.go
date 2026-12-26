@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fishstick/internal/api"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
 func TestRejectedJobInputs(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	valid := `{"name":"x","schedule_type":"MANUAL","event_type":"e"}`
 	for _, body := range []string{
 		valid + "{}",
@@ -40,7 +40,7 @@ func TestRejectedJobInputs(t *testing.T) {
 
 func TestExhaustedOnceAndRetryCancellation(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	id := uuid.New()
 	if _, err := db.Exec(`INSERT INTO jobs (id,name,event_type,payload,timeout_seconds,max_attempts,schedule_type,scheduled_at) VALUES ($1,'before','e','{}',45,5,'ONCE',now()-interval '1 day')`, id); err != nil {
 		t.Fatal(err)

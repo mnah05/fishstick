@@ -11,13 +11,13 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: ghcr.io/pgmq/pg16-pgmq:v1.13.2
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: fishstick
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -U postgres -d fishstick"
           --health-interval 5s
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run PostgreSQL, RabbitMQ, and scaled application E2E suite
+      - name: Run PostgreSQL with PGMQ and scaled application E2E suite
         run: >-
           docker compose
           -p fishstick-e2e

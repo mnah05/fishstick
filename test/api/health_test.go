@@ -2,15 +2,54 @@ package api_test
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
-	"github.com/fishstick/internal/api"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fishstick/internal/router"
 )
+
+type stubHealthConnector struct {
+	query func(ctx context.Context) (driver.Rows, error)
+}
+
+func (c stubHealthConnector) Connect(context.Context) (driver.Conn, error) {
+	return stubHealthConn{query: c.query}, nil
+}
+func (c stubHealthConnector) Driver() driver.Driver { return nil }
+
+type stubHealthConn struct {
+	driver.Conn
+	query func(ctx context.Context) (driver.Rows, error)
+}
+
+func (c stubHealthConn) Close() error { return nil }
+func (c stubHealthConn) QueryContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+	return c.query(ctx)
+}
+
+type stubIntRows struct {
+	val  int32
+	done bool
+}
+
+func (r *stubIntRows) Columns() []string { return []string{"?column?"} }
+func (r *stubIntRows) Close() error      { return nil }
+func (r *stubIntRows) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = int64(r.val)
+	return nil
+}
 
 func TestDatabaseHealth(t *testing.T) {
 	t.Parallel()
@@ -27,18 +66,21 @@ func TestDatabaseHealth(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			called := false
-			healthCheck := func(ctx context.Context) (int32, error) {
+			db := sql.OpenDB(stubHealthConnector{query: func(ctx context.Context) (driver.Rows, error) {
 				called = true
 				deadline, ok := ctx.Deadline()
 				if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 3*time.Second {
 					t.Fatalf("expected a deadline within three seconds, got %v, %v", deadline, ok)
 				}
-				return test.result, test.err
-			}
+				if test.err != nil {
+					return nil, test.err
+				}
+				return &stubIntRows{val: test.result}, nil
+			}})
+			defer db.Close()
 			response := httptest.NewRecorder()
-			router := api.NewTestRouter(nil)
-			router.GET("/v1/health/db", api.DatabaseHealth(healthCheck))
-			router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/health/db", nil))
+			r := router.NewTest(router.Deps{DB: db})
+			r.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/health/db", nil))
 			if !called || response.Code != test.status {
 				t.Fatalf("called=%v, status=%d, want %d", called, response.Code, test.status)
 			}
@@ -73,17 +115,17 @@ func TestDatabaseHealthUsesRequestContext(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	healthCheck := func(ctx context.Context) (int32, error) {
+	db := sql.OpenDB(stubHealthConnector{query: func(ctx context.Context) (driver.Rows, error) {
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			t.Fatalf("request cancellation was lost: %v", ctx.Err())
 		}
-		return 0, ctx.Err()
-	}
+		return nil, ctx.Err()
+	}})
+	defer db.Close()
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/health/db", nil).WithContext(ctx)
-	router := api.NewTestRouter(nil)
-	router.GET("/v1/health/db", api.DatabaseHealth(healthCheck))
-	router.ServeHTTP(response, request)
+	r := router.NewTest(router.Deps{DB: db})
+	r.ServeHTTP(response, request)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", response.Code)
 	}

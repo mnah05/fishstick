@@ -30,15 +30,14 @@ and reads only shared database settings.
 | API | `API_DATABASE_MAX_OPEN_CONNS` | `API_DATABASE_MAX_IDLE_CONNS` |
 | Scheduler | `SCHEDULER_DATABASE_MAX_OPEN_CONNS` | `SCHEDULER_DATABASE_MAX_IDLE_CONNS` |
 | Watcher | `WATCHER_DATABASE_MAX_OPEN_CONNS` | `WATCHER_DATABASE_MAX_IDLE_CONNS` |
-| Relay | `RELAY_DATABASE_MAX_OPEN_CONNS` | `RELAY_DATABASE_MAX_IDLE_CONNS` |
 | Worker | `WORKER_DATABASE_MAX_OPEN_CONNS` | `WORKER_DATABASE_MAX_IDLE_CONNS` |
 
-For example, cap a relay at two connections and keep one idle between polls.
+For example, cap a worker at two connections and keep one idle between polls.
 The other processes retain their shared limits.
 
 ```sh
-export RELAY_DATABASE_MAX_OPEN_CONNS=2
-export RELAY_DATABASE_MAX_IDLE_CONNS=1
+export WORKER_DATABASE_MAX_OPEN_CONNS=2
+export WORKER_DATABASE_MAX_IDLE_CONNS=1
 ```
 
 Limits must be nonnegative. Idle cannot exceed a positive open limit.
@@ -65,6 +64,19 @@ its default.
 - `DATABASE_TX_TIMEOUT=0s` removes Fishstick’s extra client deadline. Parent
   cancellation and PostgreSQL limits still apply.
 
+## API server
+
+`NewAPIConfig` loads HTTP server settings from `API_*` environment variables.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `API_LISTEN_ADDRESS` | `:8080` | TCP address the API server listens on |
+| `API_READ_HEADER_TIMEOUT` | `5s` | Maximum time allowed to read request headers |
+| `API_READ_TIMEOUT` | `10s` | Maximum duration for reading the entire request |
+| `API_WRITE_TIMEOUT` | `10s` | Maximum duration before timing out response writes |
+| `API_IDLE_TIMEOUT` | `60s` | Maximum time to wait for the next keep-alive request |
+| `API_SHUTDOWN_GRACE` | `10s` | Maximum time allowed for in-flight requests to drain on shutdown |
+
 ## Scheduler and watcher
 
 | Variable | Default | Meaning |
@@ -81,3 +93,17 @@ its default.
 Polling intervals, batch sizes and shutdown grace periods must be positive.
 Batch sizes must fit a signed 32-bit integer. Health addresses cannot be blank.
 The scheduler executable is spelled `cmd/schedular` and uses `SCHEDULER_*`.
+
+## Worker
+
+Each process polls the `outbox_events` queue table in PostgreSQL and executes
+one run at a time. Increase the number of worker processes for parallel
+execution. The connection pool can serve other queries between polls.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WORKER_WORKER_ID` | `worker-1` | Prefix for the unique execution owner |
+| `WORKER_LEASE_DURATION` | `60s` | Lease assigned on claim and renewed on heartbeat |
+| `WORKER_HEARTBEAT_INTERVAL` | `15s` | Positive interval shorter than the lease duration |
+| `WORKER_SHUTDOWN_GRACE` | `30s` | Time allowed for the active handler to stop |
+| `WORKER_STUB_DELAY` | `0s` | Development handler delay |

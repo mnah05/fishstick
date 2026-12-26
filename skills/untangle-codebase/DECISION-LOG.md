@@ -59,9 +59,9 @@ remain intact.
   job-before-run locking. Put transaction binding and the job/run lock sequence
   behind the database package boundary so callers cannot accidentally reverse
   the protocol.
-- **Repeated AMQP topology:** relay and worker independently declare the same
-  exchange, queue, and binding. Share that protocol in the messaging package;
-  keep publisher confirms, QoS, publishing, and consumption at their owners.
+- **Repeated broker topology:** the relay and worker independently declared
+  the same transport resources. That transport-specific code has since been
+  removed ahead of the PostgreSQL queue migration.
 - **Repeated isolated-database test setup:** API, relay, scheduler, worker, and
   watcher tests repeat schema creation, search_path, migrations, and cleanup.
   Move that fixture into `internal/testsupport`, retaining API-specific
@@ -71,9 +71,9 @@ remain intact.
   that includes a unique instance token, preserving the configured label for
   logs and operations.
 - **Suppressed delivery errors:** relay records publish errors in PostgreSQL
-  but suppresses them from process logs after successful release; worker
-  discards AMQP ack/nack errors. Surface these errors without changing retry,
-  acknowledgment, or database state transitions.
+  but suppresses them from process logs after successful release; the former
+  worker transport also discarded settlement errors. Surface these errors
+  without changing retry, acknowledgment, or database state transitions.
 - **API/persistence coupling:** API handlers and response DTOs use generated
   SQLC rows. Keep the existing explicit response mapping because it protects
   the HTTP contract. Do not add an extra domain/persistence layer without a
@@ -100,8 +100,9 @@ updates.
   polling, and shutdown lifecycle into it.
 - Unified environment loading and polling defaults/validation while retaining
   process-specific config types and names.
-- Added the shared dispatch payload and RabbitMQ topology helpers in
-  `internal/messaging`.
+- Added the shared dispatch payload codec in `internal/messaging`. The former
+  message-broker transport helpers were removed ahead of the PostgreSQL queue
+  migration.
 - Added transaction-bound SQLC queries and a shared job-before-run lock helper
   in `internal/database`.
 - Added unique per-process instance IDs and surfaced relay publish and worker

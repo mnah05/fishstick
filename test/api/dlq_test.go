@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fishstick/internal/api"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
@@ -19,7 +19,7 @@ func TestDeadLetterListGetFiltersAndPagination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	first := jobRequest(router, http.MethodGet, "/v1/dlq?limit=1&resolution_status=OPEN&job_id="+jobID.String(), "")
 	if first.Code != http.StatusOK {
 		t.Fatalf("list status=%d body=%s", first.Code, first.Body.String())

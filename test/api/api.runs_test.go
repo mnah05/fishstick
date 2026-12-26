@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fishstick/internal/api"
 	"github.com/fishstick/internal/database/sqlc"
+	"github.com/fishstick/internal/model/run"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
@@ -28,7 +29,7 @@ func TestTriggerValidation(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/v1/job/trigger/"+tc.id, strings.NewReader(tc.body))
 			req.Header.Set("Idempotency-Key", tc.key)
 			rec := httptest.NewRecorder()
-			api.NewTestRouter(nil).ServeHTTP(rec, req)
+			router.NewTest(router.Deps{}).ServeHTTP(rec, req)
 			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "VALIDATION_ERROR") {
 				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 			}
@@ -43,7 +44,7 @@ func TestTriggerPostgresIntegration(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO jobs (id,name,event_type,payload,timeout_seconds,max_attempts,retry_delay_seconds) VALUES ($1,'test','test.run','{"value":1}',45,5,17)`, jobID); err != nil {
 		t.Fatal(err)
 	}
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	trigger := func(id, key string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/v1/job/trigger/"+id, nil)
 		req.Header.Set("Idempotency-Key", key)
@@ -69,7 +70,7 @@ func TestTriggerPostgresIntegration(t *testing.T) {
 		if rec.Code != 202 {
 			t.Fatalf("trigger: %d %s", rec.Code, rec.Body.String())
 		}
-		var run api.RunResponse
+		var run run.RunResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &run); err != nil {
 			t.Fatal(err)
 		}
@@ -164,12 +165,12 @@ func TestListAndGetJobRunsPostgresIntegration(t *testing.T) {
 	r1 := insertTestRun(t, db, jobID, "QUEUED")
 	r2 := insertTestRun(t, db, jobID, "SUCCEEDED")
 	insertTestRun(t, db, otherJob, "QUEUED")
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	rec := jobRequest(router, "GET", "/v1/job/"+jobID.String()+"/runs?limit=10", "")
 	if rec.Code != 200 {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body.String())
 	}
-	var list api.ListJobRunsResponse
+	var list run.ListJobRunsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,7 @@ func TestListAndGetJobRunsPostgresIntegration(t *testing.T) {
 	if get.Code != 200 {
 		t.Fatalf("get run: %d %s", get.Code, get.Body.String())
 	}
-	var one api.RunResponse
+	var one run.RunResponse
 	if err := json.Unmarshal(get.Body.Bytes(), &one); err != nil {
 		t.Fatal(err)
 	}
@@ -216,13 +217,13 @@ func TestListRunsPostgresIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	insertTestRun(t, db, other, "QUEUED")
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 
 	all := jobRequest(router, "GET", "/v1/list_runs?limit=10", "")
 	if all.Code != 200 {
 		t.Fatalf("list_runs: %d %s", all.Code, all.Body.String())
 	}
-	var full api.ListJobRunsResponse
+	var full run.ListJobRunsResponse
 	if err := json.Unmarshal(all.Body.Bytes(), &full); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +234,7 @@ func TestListRunsPostgresIntegration(t *testing.T) {
 	if byJob.Code != 200 || !strings.Contains(byJob.Body.String(), jobID.String()) {
 		t.Fatalf("filter job: %d %s", byJob.Code, byJob.Body.String())
 	}
-	var fj api.ListJobRunsResponse
+	var fj run.ListJobRunsResponse
 	if err := json.Unmarshal(byJob.Body.Bytes(), &fj); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestListRunsPostgresIntegration(t *testing.T) {
 	if st.Code != 200 {
 		t.Fatalf("status filter: %d", st.Code)
 	}
-	var fs api.ListJobRunsResponse
+	var fs run.ListJobRunsResponse
 	if err := json.Unmarshal(st.Body.Bytes(), &fs); err != nil {
 		t.Fatal(err)
 	}
@@ -271,7 +272,7 @@ func TestListRunsPostgresIntegration(t *testing.T) {
 
 func TestCancelRunPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 	jobID := uuid.New()
 	if _, err := db.Exec(`INSERT INTO jobs (id,name,event_type,payload,timeout_seconds,max_attempts) VALUES ($1,'c','e','{}',45,5)`, jobID); err != nil {
 		t.Fatal(err)
@@ -284,7 +285,7 @@ func TestCancelRunPostgresIntegration(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("cancel queued: %d %s", rec.Code, rec.Body.String())
 	}
-	var cancelled api.RunResponse
+	var cancelled run.RunResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &cancelled); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +315,7 @@ func TestCancelRunPostgresIntegration(t *testing.T) {
 	if rec2.Code != http.StatusAccepted {
 		t.Fatalf("cancel running: %d %s", rec2.Code, rec2.Body.String())
 	}
-	var reqed api.RunResponse
+	var reqed run.RunResponse
 	if err := json.Unmarshal(rec2.Body.Bytes(), &reqed); err != nil {
 		t.Fatal(err)
 	}

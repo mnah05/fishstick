@@ -1,34 +1,17 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: ghcr.io/pgmq/pg16-pgmq:v1.13.2
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: fishstick
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - fishstick_pgdata:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d fishstick"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-
-  rabbitmq:
-    image: rabbitmq:4-management-alpine
-    profiles: [messaging]
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-fishstick}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-fishstick}
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10

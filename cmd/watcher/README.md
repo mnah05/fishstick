@@ -1,11 +1,13 @@
 # Lease watcher
 
-`cmd/watcher` periodically scans for expired `RUNNING` run leases. A missing
-lease timestamp counts as expired, as does a timestamp at or before the current
-time. Eligible runs move to `RETRY_WAIT` and get a delayed dispatch in the
-PostgreSQL outbox, or exhausted runs become `FAILED` with an `OPEN` dead-letter
-row. Each transition and its side effect commit in one transaction. The relay
-publishes retry dispatches to RabbitMQ.
+`cmd/watcher` scans `RUNNING` and `CANCEL_REQUESTED` runs with a missing or
+expired lease. Run it alongside the workers to recover abandoned claims.
+
+- A retryable `RUNNING` run moves to `RETRY_WAIT` and gets a delayed
+  `JOB_DISPATCH` row in `outbox_events` (`available_at = retry_at`) in the same
+  transaction.
+- An exhausted `RUNNING` run becomes `FAILED` with an `OPEN` dead-letter row.
+- An expired `CANCEL_REQUESTED` run becomes `CANCELLED` without a retry.
 
 The watcher uses `DATABASE_*` plus `WATCHER_*` settings from
 [`.env.example`](../../.env.example). It exposes

@@ -6,14 +6,16 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/fishstick/internal/api"
+	"github.com/fishstick/internal/model/job"
+	"github.com/fishstick/internal/model/run"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
 // TestAllEndpointsPostgresIntegration exercises every registered /v1 route against a real schema.
 func TestAllEndpointsPostgresIntegration(t *testing.T) {
 	db := newIntegrationDB(t)
-	router := api.NewTestRouter(db)
+	router := router.NewTest(router.Deps{DB: db})
 
 	// GET /v1/health/db
 	hc := jobRequest(router, http.MethodGet, "/v1/health/db", "")
@@ -26,7 +28,7 @@ func TestAllEndpointsPostgresIntegration(t *testing.T) {
 	if createRec.Code != http.StatusCreated {
 		t.Fatalf("create job: %d %s", createRec.Code, createRec.Body.String())
 	}
-	var created api.JobResponse
+	var created job.JobResponse
 	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func TestAllEndpointsPostgresIntegration(t *testing.T) {
 	if trig.Code != http.StatusAccepted {
 		t.Fatalf("trigger: %d %s", trig.Code, trig.Body.String())
 	}
-	var run api.RunResponse
+	var run run.RunResponse
 	if err := json.Unmarshal(trig.Body.Bytes(), &run); err != nil {
 		t.Fatal(err)
 	}

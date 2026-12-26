@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fishstick/internal/api"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
 // Smoke tests for handlers that fail validation before calling the database (nil pool safe).
 func TestRouteValidationWithoutDB(t *testing.T) {
 	t.Parallel()
-	router := api.NewTestRouter(nil)
+	router := router.NewTest(router.Deps{})
 	validUUID := uuid.NewString()
 
 	t.Run("health_no_checker", func(t *testing.T) {

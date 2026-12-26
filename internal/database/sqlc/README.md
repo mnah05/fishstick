@@ -7,7 +7,7 @@ SQLC generation does not change the database.
 
 ## Generate Go code
 
-From the project root, using sqlc v1.31.1:
+From the project root, using sqlc v1.32.0:
 
 ```sh
 sqlc generate -f internal/database/sqlc/sqlc.yaml
@@ -22,8 +22,8 @@ Edit SQL sources and configuration, not generated Go files.
 | `health.sql` | Database health check (`SELECT 1`) |
 | `jobs.sql` | Create, update, and load a job with a row lock |
 | `jobs_list.sql` | Fetch jobs, creation idempotency, busy-run check, paginated listing with nullable latest-run fields |
-| `job_runs.sql` | Run lookup/listing, expired-lease candidate scans, claim and lease fencing, heartbeat, success/failure/retry/cancel transitions, manual run snapshots with dispatch events |
-| `outbox.sql` | Relay claims, publish completion/release, retry dispatch, dead-letter insertion and reads |
+| `job_runs.sql` | Run lookup/listing, expired-lease candidate scans (`ListExpiredRunIDs`, `ListExpiredRunningRunIDs`), claim and lease fencing, heartbeat, success/failure/retry/cancel transitions, manual run snapshots with dispatch events |
+| `outbox.sql` | Pure Postgres queue claims (`ClaimNextDispatch` with `FOR UPDATE SKIP LOCKED`, `ClaimOutboxBatch`), ack deletion (`DeleteOutboxEvent`), publish completion/release, retry dispatch (`InsertRetryDispatch`), dead-letter insertion and reads |
 | `scheduler.sql` | Lock due jobs, isolate each occurrence with savepoints, insert one queued scheduled run with retry snapshots and its pending dispatch event, advance `next_run_at` |
 
 The package uses `database/sql` and application-generated UUIDv7 IDs. Nullable
@@ -43,9 +43,10 @@ The caller commits after the statement or rolls back on failure. Concurrent
 triggers share the job lock; job updates still take `FOR UPDATE` and wait for
 trigger transactions.
 
-The relay owns outbox publishing; the worker owns claims and handler outcomes;
-the watcher owns proactive recovery of expired `RUNNING` leases. See [database
-setup](../README.md), [relay](../../../cmd/relay/README.md), [worker](../../../cmd/worker/README.md), [watcher](../../../cmd/watcher/README.md), and [HTTP API](../../api/README.md).
+The worker owns claims and handler outcomes; the watcher owns proactive
+recovery of expired `RUNNING` leases. See [database setup](../README.md),
+[worker](../../../cmd/worker/README.md), [watcher](../../../cmd/watcher/README.md),
+and [HTTP API](../../router/README.md).
 
 Process transactions use `database.BeginQueries`, which returns SQLC bound
 directly to the new `sql.Tx`. Worker claims and watcher recovery use

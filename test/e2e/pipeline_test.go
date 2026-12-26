@@ -135,7 +135,6 @@ func TestParallelRunsUseMultipleWorkers(t *testing.T) {
 	db := openDatabase(t, databaseURL)
 	defer db.Close()
 	expectedWorkers := expectedWorkerCount(t)
-	consumerCount := waitForWorkerConsumers(t, ctx, client, expectedWorkers)
 	// [1] Grow each burst until extra queued work no longer raises worker throughput.
 	for _, want := range loadBatchSizes(t) {
 		jobID := createJob(t, ctx, client, apiURL, "MANUAL", nil)
@@ -204,7 +203,7 @@ func TestParallelRunsUseMultipleWorkers(t *testing.T) {
 		jobFailures := want - succeeded
 		jobFailureRate := float64(jobFailures) / float64(want)
 		triggerFailureRate := float64(triggerFailures) / float64(want)
-		t.Logf("load_batch=%d submitted_runs=%d succeeded=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% workers=%d consumers=%d peak_running=%d peak_owners=%d elapsed_seconds=%.3f jobs_per_second=%.3f", want, total, succeeded, jobFailures, published, attemptTotal, triggerFailures, 100*jobFailureRate, 100*triggerFailureRate, expectedWorkers, consumerCount, maxRunning, maxOwners, elapsed.Seconds(), float64(succeeded)/elapsed.Seconds())
+		t.Logf("load_batch=%d submitted_runs=%d succeeded=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% workers=%d peak_running=%d peak_owners=%d elapsed_seconds=%.3f jobs_per_second=%.3f", want, total, succeeded, jobFailures, published, attemptTotal, triggerFailures, 100*jobFailureRate, 100*triggerFailureRate, expectedWorkers, maxRunning, maxOwners, elapsed.Seconds(), float64(succeeded)/elapsed.Seconds())
 		if jobFailureRate > 0.05 || triggerFailureRate > 0.05 {
 			t.Fatalf("batch=%d exceeded 5%% failure threshold: job failures=%.2f%% trigger errors=%.2f%%", want, 100*jobFailureRate, 100*triggerFailureRate)
 		}
@@ -239,7 +238,6 @@ func TestSustainedTriggerRate(t *testing.T) {
 	db := openDatabase(t, databaseURL)
 	defer db.Close()
 	expectedWorkers := expectedWorkerCount(t)
-	consumerCount := waitForWorkerConsumers(t, ctx, client, expectedWorkers)
 	jobID := createJob(t, ctx, client, apiURL, "MANUAL", nil)
 	type triggerResult struct {
 		err     error
@@ -353,7 +351,7 @@ produce:
 	triggerFailureRate := float64(triggerErrors) / float64(max(sent, 1))
 	offeredRPS := float64(sent) / produceElapsed.Seconds()
 	completedAtCutoffRPS := float64(completedAtCutoff) / produceElapsed.Seconds()
-	t.Logf("target_rps=%d offered=%d submitted_runs=%d completed_during_offer=%d succeeded_total=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% trigger_p50=%s trigger_p95=%s trigger_p99=%s queue_at_cutoff=%d workers=%d consumers=%d peak_running=%d peak_owners=%d produce_seconds=%.3f drain_seconds=%.3f total_seconds=%.3f offered_rps=%.2f completed_during_offer_rps=%.2f completed_jobs_per_second=%.2f", rate, sent, submitted, completedAtCutoff, succeeded, jobFailures, published, attemptTotal, triggerErrors, 100*jobFailureRate, 100*triggerFailureRate, triggerP50, triggerP95, triggerP99, queued, expectedWorkers, consumerCount, maxRunning, maxOwners, produceElapsed.Seconds(), drainElapsed.Seconds(), totalElapsed.Seconds(), offeredRPS, completedAtCutoffRPS, float64(succeeded)/totalElapsed.Seconds())
+	t.Logf("target_rps=%d offered=%d submitted_runs=%d completed_during_offer=%d succeeded_total=%d failed_or_missing=%d published=%d attempts=%d trigger_errors=%d job_failure_rate=%.2f%% trigger_error_rate=%.2f%% trigger_p50=%s trigger_p95=%s trigger_p99=%s queue_at_cutoff=%d workers=%d peak_running=%d peak_owners=%d produce_seconds=%.3f drain_seconds=%.3f total_seconds=%.3f offered_rps=%.2f completed_during_offer_rps=%.2f completed_jobs_per_second=%.2f", rate, sent, submitted, completedAtCutoff, succeeded, jobFailures, published, attemptTotal, triggerErrors, 100*jobFailureRate, 100*triggerFailureRate, triggerP50, triggerP95, triggerP99, queued, expectedWorkers, maxRunning, maxOwners, produceElapsed.Seconds(), drainElapsed.Seconds(), totalElapsed.Seconds(), offeredRPS, completedAtCutoffRPS, float64(succeeded)/totalElapsed.Seconds())
 	if offeredRPS < float64(rate)*0.95 {
 		t.Fatalf("load generator achieved %.2f requests/s; target was %d/s", offeredRPS, rate)
 	}
@@ -391,55 +389,6 @@ func expectedWorkerCount(t *testing.T) int {
 		t.Fatalf("invalid E2E_EXPECTED_WORKERS %q", raw)
 	}
 	return n
-}
-
-func waitForWorkerConsumers(t *testing.T, ctx context.Context, client *http.Client, want int) int {
-	t.Helper()
-	base := strings.TrimRight(os.Getenv("RABBITMQ_MANAGEMENT_URL"), "/")
-	if base == "" {
-		t.Fatal("RABBITMQ_MANAGEMENT_URL is required for worker pool verification")
-	}
-	user, password := os.Getenv("RABBITMQ_USER"), os.Getenv("RABBITMQ_PASSWORD")
-	type consumer struct {
-		ConsumerTag string `json:"consumer_tag"`
-		Queue       struct {
-			Name string `json:"name"`
-		} `json:"queue"`
-	}
-	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/consumers", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.SetBasicAuth(user, password)
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("query RabbitMQ consumers: %v", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("RabbitMQ consumers HTTP %d: %s", resp.StatusCode, readResponse(resp))
-		}
-		var consumers []consumer
-		err = json.NewDecoder(resp.Body).Decode(&consumers)
-		resp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tags := map[string]bool{}
-		for _, item := range consumers {
-			if item.Queue.Name == "fishstick.worker" {
-				tags[item.ConsumerTag] = true
-			}
-		}
-		if len(tags) >= want {
-			return len(tags)
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("RabbitMQ has %d/%d worker consumers", len(tags), want)
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
 }
 
 func endpoints(t *testing.T) (string, string) {

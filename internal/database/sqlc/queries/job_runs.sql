@@ -84,6 +84,14 @@ WHERE id = sqlc.arg('id') AND status = 'RUNNING'
   AND (lease_expires_at IS NULL OR lease_expires_at <= NOW())
   AND attempt_count >= max_attempts;
 
+-- name: ListExpiredRunIDs :many
+SELECT id
+FROM job_runs
+WHERE status IN ('RUNNING', 'CANCEL_REQUESTED')
+  AND (lease_expires_at IS NULL OR lease_expires_at <= NOW())
+ORDER BY lease_expires_at NULLS FIRST, id
+LIMIT sqlc.arg('batch_size');
+
 -- name: ListExpiredRunningRunIDs :many
 SELECT id
 FROM job_runs

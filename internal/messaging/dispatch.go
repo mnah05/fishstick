@@ -8,7 +8,7 @@ import (
 )
 
 // DispatchMessage is the durable JOB_DISPATCH payload shared by producers and
-// the worker consumer.
+// workers.
 type DispatchMessage struct {
 	RunID uuid.UUID `json:"run_id"`
 }

@@ -1,18 +1,24 @@
 # Execution worker
 
-The worker consumes `JOB_DISPATCH` JSON containing a `run_id`; it then reads the
-run and immutable event snapshot from PostgreSQL. This uses the RabbitMQ intake
-path; it does not poll queued rows directly.
+Each worker connects independently to PostgreSQL and polls `outbox_events`
+for one due `JOB_DISPATCH` row at a time (`FOR UPDATE SKIP LOCKED`). Empty
+polls use jittered backoff from 50 ms to 1 s. Connection failures trigger
+automatic retries with up to 10 s of backoff. The worker sleeps in Go after
+releasing the database connection.
 
-Claiming locks the job before the run, increments the fencing token and attempt
-count, and assigns a lease. Heartbeats renew the lease and observe cancellation.
-Redelivered messages wait for an active lease to expire before reclaiming the
-run. The worker also fails an expired final attempt when its delivery returns,
-instead of waiting for the watcher. The separate `cmd/watcher` process
-proactively recovers expired leases:
-attempts remaining schedule a delayed outbox dispatch from the run snapshot;
-exhausted attempts create an `OPEN` DLQ row. Both paths clear the old worker and
-lease, and stale handlers cannot complete after the state transition.
+The worker first claims the dispatch row in its own transaction (`INFLIGHT`,
+`locked_by = workerID`, 30 s `locked_until` visibility timeout). It then locks
+the job before the run, claims the run, and executes the handler outside the
+transaction using the immutable run snapshot. Heartbeats renew the lease and
+observe cancellation. The dispatch row is deleted only after `HandleDispatch`
+returns without error; if the worker fails or crashes mid-flight, another
+worker reclaims the row once `locked_until` expires, protected by the fencing
+token. A successful run claim increments the fencing token and attempt count
+and assigns a lease.
+
+After a committed claim, the [watcher](../watcher/README.md) recovers expired
+leases, including cancellations. Run it alongside the workers. Handlers should
+make external side effects idempotent because a crash can cause another attempt.
 
 Configure `DATABASE_*` and `WORKER_*` from
 [`.env.example`](../../.env.example). The
@@ -22,21 +28,11 @@ real jobs. Handler code must honor its context for cooperative cancellation and
 shutdown. `WORKER_STUB_DELAY` slows this development handler for concurrency
 checks; it defaults to `0s` and should stay disabled for normal execution.
 
-The lifecycle functions are in [main.go](main.go). PostgreSQL integration tests
-cover success, retry exhaustion, cancellation, lease recovery, and fencing when
-`TEST_DATABASE_URL` is set.
+The [worker service](../../internal/service/worker) owns the execution lifecycle.
 
 ## Database access
 
 The claim commits before the handler runs. Lookups, heartbeats and finalization
 each have their own database deadline.
-
-The worker exits at startup if PostgreSQL or RabbitMQ is unavailable. After the
-first successful session, a RabbitMQ disconnect or consumer-channel close is
-recovered automatically: the worker waits with jittered exponential backoff
-(first wait 250–500 ms, capped at 10 s), reconnects, redeclares the queue, reapplies prefetch, and
-restarts the consumer. Sessions reconnect serially, so an in-flight handler
-attempts to settle its delivery on the original channel before the new channel is used.
-Shutdown cancels backoff waits and interrupts RabbitMQ dialing/handshake. See
-[pool overrides](../../internal/config/README.md#per-service-overrides) and
+See [pool overrides](../../internal/config/README.md#per-service-overrides) and
 [timeout troubleshooting](../../internal/database/README.md#timeout-troubleshooting).

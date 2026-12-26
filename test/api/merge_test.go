@@ -1,37 +1,35 @@
 package api_test
 
 import (
-	"database/sql"
 	"encoding/json"
-	"github.com/fishstick/internal/api"
 	"testing"
 	"time"
 
-	"github.com/fishstick/internal/database/sqlc"
+	"github.com/fishstick/internal/model/job"
 	"github.com/google/uuid"
 )
 
 func TestMergeJobUpdateOnceToCronClearsScheduledAt(t *testing.T) {
 	t.Parallel()
 	when := time.Now().Add(time.Hour)
-	existing := sqlc.Job{
-		ID:           uuid.New(),
-		ScheduleType: api.ScheduleOnce,
-		ScheduledAt:  sql.NullTime{Time: when, Valid: true},
-		Timezone:     api.DefaultTimezone,
+	existing := job.JobResponse{
+		ID:           uuid.NewString(),
+		ScheduleType: job.ScheduleOnce,
+		ScheduledAt:  &when,
+		Timezone:     job.DefaultTimezone,
 	}
 	cron := "0 * * * *"
-	merged, err := api.MergeJobUpdate(existing, api.UpdateJobRequest{
-		ScheduleType:   strPtr(api.ScheduleCron),
+	merged, err := job.MergeJobUpdate(existing, job.UpdateJobPayload{
+		ScheduleType:   strPtr(job.ScheduleCron),
 		CronExpression: &cron,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if merged.ScheduledAt.Valid {
+	if merged.ScheduledAt != nil {
 		t.Fatalf("scheduled_at should be cleared, got %v", merged.ScheduledAt)
 	}
-	if _, err := api.ScheduleFromJob(merged).NextRun(time.Now()); err != nil {
+	if _, err := job.ScheduleFromJob(merged).NextRun(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -39,28 +37,28 @@ func TestMergeJobUpdateOnceToCronClearsScheduledAt(t *testing.T) {
 func TestMergeJobUpdateExplicitNullScheduledAt(t *testing.T) {
 	t.Parallel()
 	when := time.Now().Add(time.Hour)
-	existing := sqlc.Job{
-		ID:           uuid.New(),
-		ScheduleType: api.ScheduleOnce,
-		ScheduledAt:  sql.NullTime{Time: when, Valid: true},
-		Timezone:     api.DefaultTimezone,
+	existing := job.JobResponse{
+		ID:           uuid.NewString(),
+		ScheduleType: job.ScheduleOnce,
+		ScheduledAt:  &when,
+		Timezone:     job.DefaultTimezone,
 	}
-	var patch api.UpdateJobRequest
+	var patch job.UpdateJobPayload
 	if err := json.Unmarshal([]byte(`{"scheduled_at":null}`), &patch); err != nil {
 		t.Fatal(err)
 	}
-	merged, err := api.MergeJobUpdate(existing, patch)
+	merged, err := job.MergeJobUpdate(existing, patch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if merged.ScheduledAt.Valid {
+	if merged.ScheduledAt != nil {
 		t.Fatal("expected scheduled_at cleared")
 	}
 }
 
 func TestValidateScheduleRejectsInvalidTimezoneForManual(t *testing.T) {
 	t.Parallel()
-	_, err := api.Schedule{Type: api.ScheduleManual, Timezone: "Not/A_Zone"}.NextRun(time.Now())
+	_, err := job.Schedule{Type: job.ScheduleManual, Timezone: "Not/A_Zone"}.NextRun(time.Now())
 	if err == nil {
 		t.Fatal("expected timezone error")
 	}

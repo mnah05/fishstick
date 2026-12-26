@@ -9,7 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/fishstick/internal/api"
+	"github.com/fishstick/internal/router"
 	"github.com/google/uuid"
 )
 
@@ -37,7 +37,7 @@ func TestCancelLookupErrorReleasesConnectionBeforeResponse(t *testing.T) {
 	defer db.Close()
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/cancel_run/"+uuid.NewString(), nil)
-	api.NewTestRouter(db).ServeHTTP(checkResponse{rec, func() {
+	router.NewTest(router.Deps{DB: db}).ServeHTTP(checkResponse{rec, func() {
 		if db.Stats().InUse != 0 {
 			t.Error("transaction open during response")
 		}

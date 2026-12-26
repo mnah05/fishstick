@@ -576,6 +576,38 @@ func (q *Queries) JobRunStatusCounts(ctx context.Context, jobID uuid.UUID) ([]Jo
 	return items, nil
 }
 
+const listExpiredRunIDs = `-- name: ListExpiredRunIDs :many
+SELECT id
+FROM job_runs
+WHERE status IN ('RUNNING', 'CANCEL_REQUESTED')
+  AND (lease_expires_at IS NULL OR lease_expires_at <= NOW())
+ORDER BY lease_expires_at NULLS FIRST, id
+LIMIT $1
+`
+
+func (q *Queries) ListExpiredRunIDs(ctx context.Context, batchSize int32) ([]uuid.UUID, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredRunIDs, batchSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredRunningRunIDs = `-- name: ListExpiredRunningRunIDs :many
 SELECT id
 FROM job_runs

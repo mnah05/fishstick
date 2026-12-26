@@ -5,18 +5,15 @@ poll opens a database transaction and locks a bounded batch of due jobs with
 `FOR UPDATE SKIP LOCKED`, allowing scheduler replicas to work on separate jobs.
 
 For each job, the scheduler saves an immutable snapshot of the event and retry
-settings, creates or finds the run for that scheduled occurrence, and inserts
-a dispatch event into the PostgreSQL outbox. It then advances `next_run_at`.
-Those writes commit together, so a run cannot be created without its dispatch
-intent or schedule advancement. A savepoint isolates each occurrence: a bad
-schedule leaves that job due while other valid occurrences in the batch can
-commit.
+settings. A new scheduled occurrence gets a run and a `JOB_DISPATCH` row in
+`outbox_events`. The run, dispatch row and schedule advance commit together. A
+savepoint isolates each occurrence so one invalid job can remain due while the
+rest of the batch commits.
 
 `ONCE` jobs are cleared after their occurrence is recorded. `CRON` jobs advance
-to the next future tick using the job's IANA timezone; missed ticks during
-downtime are skipped. The relay later publishes outbox events to RabbitMQ, and
-the worker claims and executes each run. See [the state machine guide](../../docs/state-machines.md)
-for run and outbox transitions.
+to the next future tick using the job's IANA timezone. Missed ticks during
+downtime are skipped. Workers read the queue directly from PostgreSQL.
+See the [state machine guide](../../docs/state-machines.md).
 
 The scheduler uses `DATABASE_*` plus `SCHEDULER_*` settings from
 [`.env.example`](../../.env.example). Start it

@@ -48,5 +48,28 @@ WHERE (sqlc.narg('resolution_status')::text IS NULL OR resolution_status = sqlc.
   AND (sqlc.narg('cursor')::timestamptz IS NULL OR (failed_at, run_id) < (sqlc.narg('cursor')::timestamptz, sqlc.narg('cursor_run_id')::uuid))
 ORDER BY failed_at DESC, run_id DESC LIMIT sqlc.arg('limit');
 
+-- name: ClaimNextDispatch :one
+WITH candidate AS (
+    SELECT id
+    FROM outbox_events
+    WHERE event_kind = 'JOB_DISPATCH'
+      AND available_at <= NOW()
+      AND (status = 'PENDING' OR (status = 'INFLIGHT' AND locked_until <= NOW()))
+    ORDER BY available_at, created_at, id
+    FOR UPDATE SKIP LOCKED
+    LIMIT 1
+)
+UPDATE outbox_events AS o
+SET status = 'INFLIGHT',
+    locked_by = sqlc.arg('locked_by'),
+    locked_until = NOW() + make_interval(secs => sqlc.arg('lock_seconds')::int)
+FROM candidate
+WHERE o.id = candidate.id
+RETURNING o.*;
+
+-- name: DeleteOutboxEvent :exec
+DELETE FROM outbox_events
+WHERE id = sqlc.arg('id');
+
 -- name: GetDeadLetter :one
 SELECT * FROM dead_letter_jobs WHERE run_id = $1;

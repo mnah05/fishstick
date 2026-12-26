@@ -1,22 +1,22 @@
 package api_test
 
 import (
-	"github.com/fishstick/internal/api"
-	"net/http/httptest"
 	"testing"
+
+	"github.com/fishstick/internal/model/page"
 )
 
 func TestParseListCursorDefaults(t *testing.T) {
 	t.Parallel()
-	limit, cursor, err := api.ParseListCursor(httptest.NewRequest("GET", "/v1/job/list", nil))
-	if err != nil || limit != 50 || cursor.String() != "00000000-0000-0000-0000-000000000000" {
-		t.Fatalf("limit=%d cursor=%v err=%v", limit, cursor, err)
+	p, err := page.Parse("", "")
+	if err != nil || p.Limit != page.DefaultLimit || p.Cursor != nil {
+		t.Fatalf("limit=%d cursor=%v err=%v", p.Limit, p.Cursor, err)
 	}
 }
 
 func TestParseListCursorRejectsHighLimit(t *testing.T) {
 	t.Parallel()
-	_, _, err := api.ParseListCursor(httptest.NewRequest("GET", "/v1/job/list?limit=101", nil))
+	_, err := page.Parse("101", "")
 	if err == nil {
 		t.Fatal("expected error for limit > 100")
 	}

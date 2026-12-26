@@ -4,7 +4,7 @@
 
 Fishstick is a Go service for scheduling and executing jobs. Run commands from the repository root.
 
-- `cmd/` contains the API, scheduler (spelled `schedular` on disk), relay, worker, lease watcher, and migration runner.
+- `cmd/` contains the API, scheduler (spelled `schedular` on disk), worker, lease watcher, and migration runner.
 - `internal/` holds shared packages for HTTP handlers, configuration, messaging, scheduling, and database access.
 - `internal/database/migrations/` contains Goose migrations. SQLC reads these files to determine the schema.
 - `test/` contains integration and end-to-end suites. Package tests also live beside the Go files they exercise.
@@ -23,7 +23,7 @@ go run ./cmd/migrate
 go run ./cmd/api
 ```
 
-Fishstick reads exported environment variables. It does not load dotenv files automatically. See [.env.example](.env.example) for settings and the [Compose guide](.docker/README.md) for the full RabbitMQ pipeline.
+Fishstick reads exported environment variables. It does not load dotenv files automatically. See [.env.example](.env.example) for settings and the [Compose guide](.docker/README.md) for the local PostgreSQL pipeline.
 
 ## Coding conventions
 

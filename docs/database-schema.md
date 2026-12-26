@@ -94,6 +94,53 @@ erDiagram
     }
 ```
 
+## `job_runs` column reference
+
+`job_runs` holds ~30 columns on one row so claims, heartbeats, completions, and API reads lock a single row with zero joins.
+
+### 1. Identity & idempotency
+- **`id`** — unique UUIDv7 for this run (also gives natural time-sorted pagination).
+- **`job_id`** — which `jobs` definition this run came from.
+- **`scheduled_for`** — when this run was supposed to fire (used to block duplicate scheduled runs).
+- **`trigger_source`** — `MANUAL` or `SCHEDULED`.
+- **`trigger_idempotency_key`** — caller's `Idempotency-Key` for manual triggers (`NULL` for scheduled).
+- **`trigger_request_hash`** — hash of the trigger request so reusing a key with a different body returns `409`.
+
+### 2. Snapshot *(frozen copy from `jobs` at trigger time)*
+- **`event_type_snapshot`** — which worker handler to call (unaffected by later job edits).
+- **`payload_snapshot`** — JSON input data passed to the handler.
+- **`timeout_seconds`** — max execution time allowed for one attempt.
+- **`retry_delay_seconds`** — delay before retrying after a failure or expired lease.
+
+### 3. Execution, leasing & fencing
+- **`status`** — `QUEUED`, `RUNNING`, `RETRY_WAIT`, `CANCEL_REQUESTED`, `SUCCEEDED`, `FAILED`, or `CANCELLED`.
+- **`attempt_count`** — number of attempts started so far (incremented on each claim).
+- **`max_attempts`** — stop retrying and insert into `dead_letter_jobs` once `attempt_count >= max_attempts`.
+- **`worker_id`** — worker currently owning the lease (cleared when not running).
+- **`fencing_token`** — monotonically increasing counter; rejects writes from stale workers whose lease expired.
+- **`lease_expires_at`** — when the active lease expires without a heartbeat (scanned by `cmd/watcher`).
+- **`heartbeat_at`** — last time the active worker checked in.
+
+### 4. Timing & cancellation
+- **`retry_at`** — when a `RETRY_WAIT` run becomes due again (copied into `outbox_events.available_at`).
+- **`started_at`** — when the run first started executing.
+- **`last_attempt_started_at`** — when the latest attempt started.
+- **`finished_at`** — when the run reached a terminal state (`SUCCEEDED`, `FAILED`, or `CANCELLED`).
+- **`cancel_requested_at`** — when `POST /v1/cancel_run/:run_id` was called.
+- **`cancelled_at`** — when cancellation finalized.
+- **`cancel_reason`** — optional human note passed with cancellation.
+
+### 5. Outcome & audit
+- **`last_error`** — error message from the most recent failure or expired lease.
+- **`result`** — optional JSON output returned by the handler on success.
+- **`created_at`** — when the row was inserted.
+- **`updated_at`** — when the row was last modified.
+
+### 6. Reserved *(currently always `NULL`)*
+- **`retry_of_run_id`** — reserved if retries ever become separate linked rows instead of in-place attempts.
+- **`deadline_at`** — reserved for a hard overall deadline across all retries.
+- **`exit_code`** — reserved if handlers ever execute shell/subprocess commands.
+
 ## Which component owns each table
 
 | Table | `cmd/api` | `cmd/schedular` | `cmd/worker` | `cmd/watcher` |

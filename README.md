@@ -221,6 +221,9 @@ Full details: [docs/e2e-results.md](docs/e2e-results.md). Actual throughput depe
 - [internal/config/README.md](internal/config/README.md) — all environment variables & defaults
 - [internal/database/README.md](internal/database/README.md) — pool sizing, timeouts, lock diagnostics
 - [internal/database/sqlc/README.md](internal/database/sqlc/README.md) — SQLC queries & regeneration
+- [docs/INDEX.md](docs/INDEX.md) — complete file map for developers and agents
+- [docs/INTERVIEW_GUIDE.md](docs/INTERVIEW_GUIDE.md) — 5-minute refresher, interview Q&A, bug stories, and tradeoffs
+- [docs/API_GUIDE.md](docs/API_GUIDE.md) — 2-minute cheat sheet for all 12 `/v1` endpoints, curls, and error codes
 - [docs/database-schema.md](docs/database-schema.md) — visual ER diagram, column list, ownership matrix, and indexes
 - [docs/state-machines.md](docs/state-machines.md) — persisted states & transition owners
 - [docs/cancellation.md](docs/cancellation.md) — cooperative cancellation protocol

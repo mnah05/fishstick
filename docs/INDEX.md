@@ -69,6 +69,8 @@ cmd/api/main.go
 - [README.md](../README.md) — overview, quickstart, benchmarks, failure modes, and tradeoffs
 - [AGENTS.md](../AGENTS.md) — contributor & agent rules
 - [docs/database-schema.md](database-schema.md) — visual ER diagram, columns, ownership matrix, indexes, migrations
+- [docs/INTERVIEW_GUIDE.md](INTERVIEW_GUIDE.md) — 5-minute refresher, Q&A, bug stories, and tradeoffs
+- [docs/API_GUIDE.md](API_GUIDE.md) — 2-minute cheat sheet for all 12 `/v1` endpoints, curls, and error codes
 - [docs/state-machines.md](state-machines.md) — run states, `outbox_events` queue lifecycle, transition owners
 - [docs/cancellation.md](cancellation.md) — cooperative cancellation protocol
 - [docs/dlq-api.md](dlq-api.md) — dead-letter introspection endpoints

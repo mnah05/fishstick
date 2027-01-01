@@ -1,0 +1,115 @@
+name: fishstick-dev
+
+x-app: &app
+  image: fishstick/dev:local
+  build:
+    context: ..
+    dockerfile: .docker/Dockerfile
+    target: runtime
+  environment: &app-env
+    DATABASE_URL: postgres://postgres:postgres@postgres:5432/fishstick?sslmode=disable
+    DATABASE_MAX_OPEN_CONNS: "10"
+    DATABASE_MAX_IDLE_CONNS: "2"
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  restart: unless-stopped
+  stop_grace_period: 40s
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: fishstick
+    volumes:
+      - dev_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d fishstick"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["/app/migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["/app/api"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8080/v1/health/db"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  schedular:
+    <<: *app
+    command: ["/app/schedular"]
+    environment:
+      <<: *app-env
+      SCHEDULER_HEALTH_ADDRESS: :8081
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8081/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  worker:
+    <<: *app
+    command: ["/app/worker"]
+    environment:
+      <<: *app-env
+      WORKER_WORKER_ID: dev-worker
+      WORKER_STUB_DELAY: 0s
+
+  watcher:
+    <<: *app
+    command: ["/app/watcher"]
+    environment:
+      <<: *app-env
+      WATCHER_HEALTH_ADDRESS: :8082
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:8082/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  test-postgres:
+    image: postgres:16-alpine
+    profiles: [test]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: fishstick_test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d fishstick_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  tests:
+    profiles: [test]
+    build:
+      context: ..
+      dockerfile: .docker/Dockerfile.dev-test
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@test-postgres:5432/fishstick_test?sslmode=disable
+      TEST_DATABASE_URL: postgres://postgres:postgres@test-postgres:5432/fishstick_test?sslmode=disable
+      TEST_REQUIRE_DATABASE: "true"
+    depends_on:
+      test-postgres:
+        condition: service_healthy
+
+volumes:
+  dev_pgdata:

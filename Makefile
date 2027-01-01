@@ -5,8 +5,8 @@ WORKERS ?= 3
 
 .PHONY: help config up down logs ps health test
 help:
-	@printf '%s
-' 'make up      Build and start the local cluster' 'make down    Stop the cluster; keep database data' 'make logs    Follow service logs' 'make ps      Show container status' 'make health  Check API database health' 'make test    Build, vet, and race-test using a disposable database' 'make config  Validate Compose configuration' 'Guide: .docker/DEVELOPMENT.md'
+	@echo 'make up | down | logs | ps | health | test | config'
+	@echo 'Guide: .docker/DEVELOPMENT.md'
 
 config:
 	$(COMPOSE) config --quiet
@@ -27,5 +27,4 @@ health:
 	$(COMPOSE) exec -T api wget -qO- http://127.0.0.1:8080/v1/health/db
 
 test:
-	@set -eu; trap '$(TEST_COMPOSE) down -v --remove-orphans' EXIT; \
-	$(TEST_COMPOSE) up --build --abort-on-container-exit --exit-code-from tests tests
+	@set -eu; trap '$(TEST_COMPOSE) down -v --remove-orphans' EXIT; $(TEST_COMPOSE) up --build --abort-on-container-exit --exit-code-from tests tests

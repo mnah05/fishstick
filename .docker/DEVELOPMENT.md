@@ -38,7 +38,25 @@ curl -fsS -X POST "http://localhost:8080/v1/job/trigger/$JOB_ID" \
 curl -fsS "http://localhost:8080/v1/job/$JOB_ID/runs"
 ```
 
-Confirm the run reaches SUCCEEDED. The current worker is a development stub that returns an empty result; this does not verify a real external job action. To exercise recovery, use a nonzero worker delay and a disposable job, interrupt its worker while RUNNING, and confirm another worker/watcher recovers the expired lease. Do not claim this behavior is verified until exercised.
+Confirm the run reaches SUCCEEDED. The current worker is a development stub that returns an empty result; this does not verify a real external job action.
+
+## Worker recovery check
+
+Use an idle development cluster with disposable jobs. The following command temporarily scales down to one worker and keeps each job running long enough to interrupt it.
+
+```sh
+WORKER_STUB_DELAY=20s make up WORKERS=1
+```
+
+Create and trigger a fresh job using the smoke check above. As soon as the runs endpoint reports `RUNNING`, simulate a crash and start a replacement.
+
+```sh
+docker compose -p fishstick-dev -f .docker/docker-compose.dev.yml kill -s SIGKILL worker
+make up
+curl -fsS "http://localhost:8080/v1/job/$JOB_ID/runs"
+```
+
+Plain `make up` restores three workers with zero delay when no overrides are set. Poll the runs endpoint until the same run reaches `SUCCEEDED` with `attempt_count` equal to 2. Allow about two minutes for lease expiry, the watcher scan and the default retry delay.
 
 ## Isolated checks
 
@@ -47,6 +65,8 @@ make config
 make test
 ```
 
+With jq installed, `make test-config` checks both PostgreSQL TCP probes and the default and overridden worker delays without starting containers. TCP probes avoid reporting readiness during the PostgreSQL image’s temporary socket-only initialization phase.
+
 make test builds a dedicated CGO-enabled test image (with the C compiler needed by the Go race detector), applies migrations, builds packages, runs vet, and runs race-enabled tests with a required database. It uses the separate fishstick-test Compose project and a temporary PostgreSQL data directory. Its exit trap removes only that test project's containers/volumes, never the fishstick-dev database. Live-fleet E2E testing remains documented in .docker/README.md; this test command does not replace that acceptance suite.
 
 ## Coding environment and deployment boundaries
@@ -54,7 +74,3 @@ make test builds a dedicated CGO-enabled test image (with the C compiler needed 
 The coding environment should select Go 1.27.3 and download modules during preparation. Starting this Compose fleet also requires a Docker daemon; runtime installation alone does not establish Docker support. Check docker info and docker compose version in an actual coding session before using make up there. Without Docker, a separate native PostgreSQL/process setup is required.
 
 This is a single-machine development fleet, not a highly available multi-machine deployment. Do not expose the unauthenticated API or sample database credentials publicly. Production needs authentication, managed secrets, backups, TLS, and an orchestrator or managed service.
-
-## Verification status
-
-These files were prepared through GitHub without command execution. Compose parsing, image builds, migrations, startup, smoke checks, crash recovery, and tests still need execution. No successful runtime verification is claimed.
